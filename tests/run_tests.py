@@ -2024,12 +2024,24 @@ def main():
           querySelectorAll: (s) => (s === "img" ? [{{ src: "https://lh3.googleusercontent.com/n", naturalWidth: 1000, naturalHeight: 800, offsetParent: {{}} }}] : [])
         }};
 
+        let sentUrls = [];
         let sentBodies = [];
         let fetchMode = "all_400";
+        const sessionMap = new Map();
+        globalThis.sessionStorage = {{
+          getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+          setItem: (k, v) => {{ sessionMap.set(k, String(v)); }}
+        }};
         globalThis.fetch = async (url, init) => {{
+          sentUrls.push(url);
           sentBodies.push(JSON.parse(init.body));
           if (fetchMode === "all_400") return {{ ok: false, status: 400, text: async () => "Bad API key" }};
-          if (fetchMode === "400_then_200" && sentBodies.length === 1) return {{ ok: false, status: 400, text: async () => "Unknown field thinkingConfig" }};
+          if (fetchMode === "400_budget_then_low_200" && sentBodies.length === 1) {{
+            return {{ ok: false, status: 400, text: async () => "thinkingBudget not supported" }};
+          }}
+          if (fetchMode === "400_low_then_none_200" && sentBodies.length === 1) {{
+            return {{ ok: false, status: 400, text: async () => "thinkingConfig not supported" }};
+          }}
           return {{ ok: true, status: 200, json: async () => ({{ candidates: [{{ content: {{ parts: [{{ text: "Canal in Venice." }}] }} }}] }}) }};
         }};
 
@@ -2047,20 +2059,74 @@ def main():
         }};
 
         (async () => {{
-          // 1. Both 400 (bad key) must NOT disable thinkingConfig on next valid call
+          // 1. All 400 (bad key) tries budget0 -> low -> none and must NOT persist downgraded thinkingMode
           await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "BAD", instruction: "Describe." }});
-          sentBodies = [];
-          fetchMode = "400_then_200";
-          const okAfterBadKey = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
-          if (okAfterBadKey.error || sentBodies.length !== 2 || !sentBodies[0].generationConfig.thinkingConfig || sentBodies[1].generationConfig.thinkingConfig) {{
-            throw new Error("Expected thinkingConfig kept after 400+400 and stripped on 400+200: " + JSON.stringify(sentBodies));
+          if (sentBodies.length !== 3 || sessionMap.has("__wphotoThinkingMode")) {{
+            throw new Error("Expected 3 mode attempts and no cached thinkingMode on bad key: " + JSON.stringify({{ sentBodies, cached: sessionMap.get("__wphotoThinkingMode") }}));
           }}
+
+          // 2. Gemini 3+ 400 on thinkingBudget:0 falls back to thinkingLevel:"low" with maxOutputTokens:1024
+          sentBodies = [];
+          fetchMode = "400_budget_then_low_200";
+          const okLow = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
+          if (
+            okLow.error ||
+            sentBodies.length !== 2 ||
+            sentBodies[0].generationConfig.thinkingConfig?.thinkingBudget !== 0 ||
+            sentBodies[0].generationConfig.maxOutputTokens !== 250 ||
+            sentBodies[1].generationConfig.thinkingConfig?.thinkingLevel !== "low" ||
+            sentBodies[1].generationConfig.maxOutputTokens !== 1024 ||
+            sessionMap.get("__wphotoThinkingMode") !== "low"
+          ) {{
+            throw new Error("Expected budget0 -> low fallback with 1024 tokens: " + JSON.stringify(sentBodies));
+          }}
+
+          // Next call uses cached "low" directly in 1 request
+          sentBodies = [];
+          fetchMode = "ok";
+          await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
+          if (sentBodies.length !== 1 || sentBodies[0].generationConfig.thinkingConfig?.thinkingLevel !== "low") {{
+            throw new Error("Expected cached thinkingMode=low in 1 request: " + JSON.stringify(sentBodies));
+          }}
+
+          // 3. 400 on thinkingLevel:"low" falls back to omitting thinkingConfig with maxOutputTokens:1024
+          sentBodies = [];
+          fetchMode = "400_low_then_none_200";
+          const okNone = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
+          if (
+            okNone.error ||
+            sentBodies.length !== 2 ||
+            sentBodies[0].generationConfig.thinkingConfig?.thinkingLevel !== "low" ||
+            sentBodies[1].generationConfig.thinkingConfig !== undefined ||
+            sentBodies[1].generationConfig.maxOutputTokens !== 1024 ||
+            sessionMap.get("__wphotoThinkingMode") !== "none"
+          ) {{
+            throw new Error("Expected low -> none fallback with 1024 tokens: " + JSON.stringify(sentBodies));
+          }}
+
           // Next call skips thinkingConfig in 1 request
           sentBodies = [];
           fetchMode = "ok";
           await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
-          if (sentBodies.length !== 1 || sentBodies[0].generationConfig.thinkingConfig) {{
-            throw new Error("Expected thinkingConfig to stay disabled after 400->200 fallback: " + JSON.stringify(sentBodies));
+          if (sentBodies.length !== 1 || sentBodies[0].generationConfig.thinkingConfig !== undefined) {{
+            throw new Error("Expected thinkingMode=none to persist: " + JSON.stringify(sentBodies));
+          }}
+
+          // 4. Cross-navigation cache persistence: reload ai-engine.js with seeded sessionStorage
+          sessionMap.set("__wphotoCloudModel", "gemini-2.5-flash");
+          sessionMap.set("__wphotoThinkingMode", "low");
+          load({ai_file});
+          sentUrls = [];
+          sentBodies = [];
+          fetchMode = "ok";
+          await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
+          if (
+            sentUrls.length !== 1 ||
+            !sentUrls[0].includes("gemini-2.5-flash") ||
+            sentBodies[0].generationConfig.thinkingConfig?.thinkingLevel !== "low" ||
+            sentBodies[0].generationConfig.maxOutputTokens !== 1024
+          ) {{
+            throw new Error("Expected reloaded ai-engine to reuse sessionStorage caches: " + JSON.stringify({{ sentUrls, sentBodies }}));
           }}
 
           // 2. Pre-aborted batch skips fetch

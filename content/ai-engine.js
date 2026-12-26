@@ -6,13 +6,28 @@
   const DEFAULT_429_BACKOFF_MS = [2000, 5000, 10000];
   const DEFAULT_CLOUD_MODEL = "gemini-flash-latest";
   const FALLBACK_CLOUD_MODEL = "gemini-2.5-flash";
+  const THINKING_MODES = ["budget0", "low", "none"];
+  const readSession = (k) => {
+    try {
+      return typeof sessionStorage !== "undefined" ? sessionStorage.getItem(k) : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  const writeSession = (k, v) => {
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem(k, v);
+    } catch (e) {}
+  };
   let nanoMsgSeq = 0;
   let nanoInjectedOrigin = null;
   let logWriteBusy = false;
   let logPendingLines = [];
   let logGeneration = 0;
-  let cachedWorkingCloudModel = null;
-  let thinkingConfigSupported = true;
+  let cachedWorkingCloudModel =
+    readSession("__wphotoCloudModel") === FALLBACK_CLOUD_MODEL ? FALLBACK_CLOUD_MODEL : null;
+  const savedThinkingMode = readSession("__wphotoThinkingMode");
+  let thinkingMode = THINKING_MODES.includes(savedThinkingMode) ? savedThinkingMode : "budget0";
 
   function getPromptConfig(lang = "en") {
     const prompts = (typeof window !== "undefined" && window.WPHOTO_PROMPTS) || {};
@@ -353,7 +368,7 @@
 
       const tpl = getPromptConfig(lang);
       const sysInst = tpl.system ? { parts: [{ text: tpl.system }] } : undefined;
-      const buildReqInit = (useThinkingConfig) => ({
+      const buildReqInit = (mode) => ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         ...(abortController ? { signal: abortController.signal } : {}),
@@ -362,14 +377,20 @@
           ...(sysInst ? { system_instruction: sysInst } : {}),
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 250,
-            ...(useThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+            maxOutputTokens: mode === "budget0" ? 250 : 1024,
+            ...(mode === "budget0"
+              ? { thinkingConfig: { thinkingBudget: 0 } }
+              : mode === "low"
+              ? { thinkingConfig: { thinkingLevel: "low" } }
+              : {})
           }
         })
       });
+      const modeTimeout = (mode) => (mode === "budget0" ? 15000 : 25000);
 
       let activeModel =
         model === DEFAULT_CLOUD_MODEL && cachedWorkingCloudModel ? cachedWorkingCloudModel : model;
+      let activeThinkingMode = thinkingMode;
       let resp = null;
       let retries429 = 0;
       const maxRetries429 =
@@ -379,19 +400,42 @@
 
       for (let attempt = 0; attempt <= maxRetries429; attempt++) {
         if (isAborted()) return { error: "batch_aborted", retries429 };
-        resp = await fetchWithTimeout(buildUrl(activeModel), buildReqInit(thinkingConfigSupported), 15000);
+        resp = await fetchWithTimeout(
+          buildUrl(activeModel),
+          buildReqInit(activeThinkingMode),
+          modeTimeout(activeThinkingMode)
+        );
         if (resp.status === 404 && activeModel === DEFAULT_CLOUD_MODEL) {
           activeModel = FALLBACK_CLOUD_MODEL;
           cachedWorkingCloudModel = activeModel;
-          resp = await fetchWithTimeout(buildUrl(activeModel), buildReqInit(thinkingConfigSupported), 15000);
+          writeSession("__wphotoCloudModel", activeModel);
+          resp = await fetchWithTimeout(
+            buildUrl(activeModel),
+            buildReqInit(activeThinkingMode),
+            modeTimeout(activeThinkingMode)
+          );
         }
-        if (resp.status === 400 && thinkingConfigSupported) {
-          const retryResp = await fetchWithTimeout(buildUrl(activeModel), buildReqInit(false), 15000);
-          if (retryResp.ok || retryResp.status !== 400) thinkingConfigSupported = false;
-          resp = retryResp;
+        if (resp.status === 400 && activeThinkingMode !== "none") {
+          const startIdx = THINKING_MODES.indexOf(activeThinkingMode) + 1;
+          for (let i = startIdx; i < THINKING_MODES.length; i++) {
+            const nextMode = THINKING_MODES[i];
+            const retryResp = await fetchWithTimeout(
+              buildUrl(activeModel),
+              buildReqInit(nextMode),
+              modeTimeout(nextMode)
+            );
+            resp = retryResp;
+            if (retryResp.ok || retryResp.status !== 400) {
+              activeThinkingMode = nextMode;
+              thinkingMode = nextMode;
+              writeSession("__wphotoThinkingMode", nextMode);
+              break;
+            }
+          }
         }
         if (resp.ok && activeModel === FALLBACK_CLOUD_MODEL) {
           cachedWorkingCloudModel = activeModel;
+          writeSession("__wphotoCloudModel", activeModel);
         }
         if (resp.status === 429 && attempt < maxRetries429) {
           retries429++;
