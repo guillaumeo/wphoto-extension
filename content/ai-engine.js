@@ -5,8 +5,8 @@
   const GENERATE_TIMEOUT_MS = 35000;
   const DEFAULT_429_BACKOFF_MS = [2000, 5000, 10000];
   const DEFAULT_CLOUD_MODEL = "gemini-flash-latest";
-  const FALLBACK_CLOUD_MODEL = "gemini-2.5-flash";
-  const THINKING_MODES = ["budget0", "low", "none"];
+  const FALLBACK_CLOUD_MODEL = "gemini-flash-lite-latest";
+  const THINKING_MODES = ["minimal", "budget0", "low", "none"];
   const readSession = (k) => {
     try {
       return typeof sessionStorage !== "undefined" ? sessionStorage.getItem(k) : null;
@@ -19,6 +19,13 @@
       if (typeof sessionStorage !== "undefined") sessionStorage.setItem(k, v);
     } catch (e) {}
   };
+  const removeSession = (k) => {
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(k);
+    } catch (e) {}
+  };
+  const isValidGeminiModelId = (id) =>
+    typeof id === "string" && /^gemini-[a-z0-9._-]+$/i.test(id) && id !== DEFAULT_CLOUD_MODEL;
   let nanoMsgSeq = 0;
   let nanoInjectedOrigin = null;
   let activeNanoBackend = "main";
@@ -35,10 +42,10 @@
   let logWriteBusy = false;
   let logPendingLines = [];
   let logGeneration = 0;
-  let cachedWorkingCloudModel =
-    readSession("__wphotoCloudModel") === FALLBACK_CLOUD_MODEL ? FALLBACK_CLOUD_MODEL : null;
+  const savedCloudModel = readSession("__wphotoCloudModel");
+  let cachedWorkingCloudModel = isValidGeminiModelId(savedCloudModel) ? savedCloudModel : null;
   const savedThinkingMode = readSession("__wphotoThinkingMode");
-  let thinkingMode = THINKING_MODES.includes(savedThinkingMode) ? savedThinkingMode : "budget0";
+  let thinkingMode = THINKING_MODES.includes(savedThinkingMode) ? savedThinkingMode : "minimal";
 
   function getPromptConfig(lang = "en") {
     const prompts = (typeof window !== "undefined" && window.WPHOTO_PROMPTS) || {};
@@ -320,7 +327,7 @@
         const sizedUrl = toSizedGooglePhotosUrl(imgSrc);
         const attempts = [
           [sizedUrl, "omit"],
-          ...(sizedUrl !== imgSrc ? [[imgSrc, "omit"]] : []),
+          ...(sizedUrl !== imgSrc ? [[sizedUrl, "include"], [imgSrc, "omit"]] : []),
           [imgSrc, "include"]
         ];
         let imgResp = null;
@@ -348,6 +355,68 @@
     return b64;
   }
 
+  function extractApiErrorMessage(rawText) {
+    const str = String(rawText || "");
+    try {
+      const parsed = JSON.parse(str);
+      const msg = parsed?.error?.message || parsed?.message;
+      if (typeof msg === "string" && msg.trim()) {
+        return msg.replace(/\s+/g, " ").trim().slice(0, 180);
+      }
+    } catch (e) {}
+    return str.replace(/\s+/g, " ").trim().slice(0, 180);
+  }
+
+  function rankDiscoveredModel(id) {
+    const m = String(id || "").match(/^gemini-(\d+)(?:\.(\d+))?/i);
+    const major = m ? Number(m[1]) : 0;
+    const minor = m && m[2] ? Number(m[2]) : 0;
+    const isStable = !/preview|experimental|exp/i.test(id) ? 1 : 0;
+    const isFlash = /flash/i.test(id) ? 1 : 0;
+    const isNotLite = !/lite/i.test(id) ? 1 : 0;
+    return [major, minor, isStable, isFlash, isNotLite];
+  }
+
+  function compareModelRanks(a, b) {
+    const ra = rankDiscoveredModel(a);
+    const rb = rankDiscoveredModel(b);
+    for (let i = 0; i < ra.length; i++) {
+      if (ra[i] !== rb[i]) return rb[i] - ra[i];
+    }
+    return b.localeCompare(a);
+  }
+
+  async function discoverCloudModels(apiKey, abortController, excludeSet) {
+    try {
+      const resp = await fetchWithTimeout(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+        {
+          method: "GET",
+          headers: { "x-goog-api-key": apiKey.trim() },
+          ...(abortController ? { signal: abortController.signal } : {})
+        },
+        8000
+      );
+      if (!resp?.ok) return [];
+      const data = await resp.json();
+      const excludeRe = /-(tts|audio|live|image|embedding|robotics|computer-use|exp)\b|\bgemini-(1\.0|1\.5|2\.0)\b/i;
+      const filtered = (Array.isArray(data?.models) ? data.models : [])
+        .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => String(m?.name || "").replace(/^models\//, "").trim())
+        .filter(
+          (id) =>
+            isValidGeminiModelId(id) &&
+            !excludeSet?.has(id) &&
+            !excludeRe.test(id)
+        );
+      const flashOnly = filtered.filter((id) => /flash/i.test(id));
+      const pool = flashOnly.length > 0 ? flashOnly : filtered;
+      return Array.from(new Set(pool)).sort(compareModelRanks).slice(0, 2);
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function callGeminiCloud({
     apiKey,
     model = DEFAULT_CLOUD_MODEL,
@@ -356,7 +425,8 @@
     imgSrc = null,
     lang = "en",
     retryDelaysMs = null,
-    onRetry = null
+    onRetry = null,
+    onStatus = null
   }) {
     if (!apiKey || typeof apiKey !== "string" || !apiKey.trim()) {
       return { error: "missing_gemini_api_key" };
@@ -397,7 +467,9 @@
           generationConfig: {
             temperature: 0.2,
             maxOutputTokens: mode === "budget0" ? 250 : 1024,
-            ...(mode === "budget0"
+            ...(mode === "minimal"
+              ? { thinkingConfig: { thinkingLevel: "minimal" } }
+              : mode === "budget0"
               ? { thinkingConfig: { thinkingBudget: 0 } }
               : mode === "low"
               ? { thinkingConfig: { thinkingLevel: "low" } }
@@ -405,95 +477,171 @@
           }
         })
       });
-      const modeTimeout = (mode) => (mode === "budget0" ? 15000 : 25000);
+      const modeTimeout = (mode) => (mode === "minimal" || mode === "budget0" ? 25000 : 30000);
+      const notifyStatus = (step, detail) => {
+        if (typeof onStatus === "function") {
+          try {
+            onStatus(step, detail);
+          } catch (e) {}
+        }
+      };
+      const sendCloudAttempt = async (targetModel, mode) => {
+        try {
+          const r = await fetchWithTimeout(buildUrl(targetModel), buildReqInit(mode), modeTimeout(mode));
+          return { resp: r };
+        } catch (e) {
+          if (isAborted() || abortController?.signal?.aborted) return { aborted: true };
+          if (e?.name === "AbortError") return { timeout: true };
+          return { networkError: String(e?.message || e) };
+        }
+      };
 
-      let activeModel =
-        model === DEFAULT_CLOUD_MODEL && cachedWorkingCloudModel ? cachedWorkingCloudModel : model;
-      let activeThinkingMode = thinkingMode;
-      let resp = null;
+      const queue =
+        model === DEFAULT_CLOUD_MODEL
+          ? Array.from(
+              new Set([
+                ...(cachedWorkingCloudModel ? [cachedWorkingCloudModel] : []),
+                DEFAULT_CLOUD_MODEL,
+                FALLBACK_CLOUD_MODEL
+              ])
+            )
+          : [model];
+      const initialModel = queue[0];
+      const triedModels = new Set();
+      let discovered = false;
       let retries429 = 0;
       const maxRetries429 =
         Array.isArray(retryDelaysMs) && retryDelaysMs.length > 0
           ? retryDelaysMs.length
           : DEFAULT_429_BACKOFF_MS.length;
 
-      for (let attempt = 0; attempt <= maxRetries429; attempt++) {
-        if (isAborted()) return { error: "batch_aborted", retries429 };
-        resp = await fetchWithTimeout(
-          buildUrl(activeModel),
-          buildReqInit(activeThinkingMode),
-          modeTimeout(activeThinkingMode)
-        );
-        if (resp.status === 404 && activeModel === DEFAULT_CLOUD_MODEL) {
-          activeModel = FALLBACK_CLOUD_MODEL;
-          cachedWorkingCloudModel = activeModel;
-          writeSession("__wphotoCloudModel", activeModel);
-          resp = await fetchWithTimeout(
-            buildUrl(activeModel),
-            buildReqInit(activeThinkingMode),
-            modeTimeout(activeThinkingMode)
-          );
-        }
-        if (resp.status === 400 && activeThinkingMode !== "none") {
-          const startIdx = THINKING_MODES.indexOf(activeThinkingMode) + 1;
-          for (let i = startIdx; i < THINKING_MODES.length; i++) {
-            const nextMode = THINKING_MODES[i];
-            const retryResp = await fetchWithTimeout(
-              buildUrl(activeModel),
-              buildReqInit(nextMode),
-              modeTimeout(nextMode)
-            );
-            resp = retryResp;
-            if (retryResp.ok || retryResp.status !== 400) {
-              activeThinkingMode = nextMode;
-              thinkingMode = nextMode;
-              writeSession("__wphotoThinkingMode", nextMode);
-              break;
+      while (queue.length > 0) {
+        const activeModel = queue.shift();
+        if (triedModels.has(activeModel)) continue;
+        triedModels.add(activeModel);
+        let activeThinkingMode = activeModel === initialModel ? thinkingMode : "minimal";
+        let resp = null;
+        let outcome = null;
+
+        for (let attempt = 0; attempt <= maxRetries429; attempt++) {
+          if (isAborted()) return { error: "batch_aborted", retries429, model: activeModel };
+          notifyStatus("calling_cloud", activeModel);
+          outcome = await sendCloudAttempt(activeModel, activeThinkingMode);
+          if (outcome.aborted) return { error: "batch_aborted", retries429, model: activeModel };
+          if (outcome.timeout || outcome.networkError) {
+            resp = null;
+            break;
+          }
+          resp = outcome.resp;
+
+          if (resp.status === 400 && activeThinkingMode !== "none") {
+            const startIdx = THINKING_MODES.indexOf(activeThinkingMode) + 1;
+            for (let i = startIdx; i < THINKING_MODES.length; i++) {
+              const nextMode = THINKING_MODES[i];
+              notifyStatus("cloud_thinking_fallback", nextMode);
+              const retryOutcome = await sendCloudAttempt(activeModel, nextMode);
+              if (retryOutcome.aborted) return { error: "batch_aborted", retries429, model: activeModel };
+              if (retryOutcome.timeout || retryOutcome.networkError) {
+                outcome = retryOutcome;
+                resp = null;
+                break;
+              }
+              const retryResp = retryOutcome.resp;
+              resp = retryResp;
+              if (retryResp.ok || retryResp.status !== 400) {
+                activeThinkingMode = nextMode;
+                thinkingMode = nextMode;
+                writeSession("__wphotoThinkingMode", nextMode);
+                break;
+              }
             }
           }
-        }
-        if (resp.ok && activeModel === FALLBACK_CLOUD_MODEL) {
-          cachedWorkingCloudModel = activeModel;
-          writeSession("__wphotoCloudModel", activeModel);
-        }
-        if (resp.status === 429 && attempt < maxRetries429) {
-          retries429++;
-          const waitMs = resolve429RetryDelayMs(resp, attempt, retryDelaysMs);
-          if (typeof onRetry === "function") {
-            try {
-              onRetry(retries429, waitMs);
-            } catch (e) {}
+          if (!resp) break;
+
+          if (resp.status === 429 && attempt < maxRetries429) {
+            retries429++;
+            const waitMs = resolve429RetryDelayMs(resp, attempt, retryDelaysMs);
+            if (typeof onRetry === "function") {
+              try {
+                onRetry(retries429, waitMs);
+              } catch (e) {}
+            }
+            await sleepMs(waitMs);
+            if (isAborted()) return { error: "batch_aborted", retries429, model: activeModel };
+            continue;
           }
-          await sleepMs(waitMs);
-          if (isAborted()) return { error: "batch_aborted", retries429 };
-          continue;
+          break;
         }
-        break;
-      }
 
-      if (isAborted()) return { error: "batch_aborted", retries429 };
-      if (!resp.ok) {
+        if (isAborted()) return { error: "batch_aborted", retries429, model: activeModel };
+
+        if (resp && resp.ok) {
+          if (activeModel !== DEFAULT_CLOUD_MODEL) {
+            cachedWorkingCloudModel = activeModel;
+            thinkingMode = activeThinkingMode;
+            writeSession("__wphotoCloudModel", activeModel);
+            writeSession("__wphotoThinkingMode", activeThinkingMode);
+          }
+          const data = await resp.json();
+          const candParts = data?.candidates?.[0]?.content?.parts;
+          let text = null;
+          if (Array.isArray(candParts)) {
+            const nonThought = candParts.filter(
+              (p) => p && !p.thought && typeof p.text === "string" && p.text.trim().length > 0
+            );
+            if (nonThought.length > 0) {
+              text = nonThought.map((p) => p.text.trim()).join(" ");
+            } else {
+              const anyText = candParts.find((p) => p && typeof p.text === "string" && p.text.trim().length > 0);
+              if (anyText) text = anyText.text.trim();
+            }
+          }
+          return typeof text === "string" && text.trim().length > 0
+            ? { text: text.trim(), retries429, model: activeModel }
+            : { error: "empty_gemini_reply", retries429, model: activeModel };
+        }
+
+        const canFallback =
+          model === DEFAULT_CLOUD_MODEL &&
+          (outcome?.timeout ||
+            (resp && (resp.status === 404 || (resp.status >= 500 && resp.status < 600))));
+
+        if (canFallback) {
+          if (activeModel === cachedWorkingCloudModel && resp?.status === 404) {
+            cachedWorkingCloudModel = null;
+            removeSession("__wphotoCloudModel");
+          }
+          if (queue.length === 0 && !discovered) {
+            discovered = true;
+            notifyStatus("discovering_models", "");
+            const found = await discoverCloudModels(apiKey, abortController, triedModels);
+            if (isAborted()) return { error: "batch_aborted", retries429, model: activeModel };
+            for (const cand of found) {
+              if (!triedModels.has(cand) && !queue.includes(cand)) queue.push(cand);
+            }
+          }
+          if (queue.length > 0) {
+            const reason = outcome?.timeout ? "timeout" : "http_" + resp.status;
+            notifyStatus("cloud_fallback", { from: activeModel, to: queue[0], reason });
+            continue;
+          }
+        }
+
+        if (outcome?.timeout) {
+          return { error: "gemini_fetch_timeout", retries429, model: activeModel };
+        }
+        if (outcome?.networkError) {
+          return { error: "gemini_fetch_failed: " + outcome.networkError, retries429, model: activeModel };
+        }
         const errText = await resp.text().catch(() => "");
-        return { error: "gemini_api_error_" + resp.status + ": " + errText.slice(0, 150), retries429 };
+        const cleanMsg = extractApiErrorMessage(errText);
+        return {
+          error: "gemini_api_error_" + resp.status + ": " + cleanMsg,
+          retries429,
+          model: activeModel
+        };
       }
-
-      const data = await resp.json();
-      const candParts = data?.candidates?.[0]?.content?.parts;
-      let text = null;
-      if (Array.isArray(candParts)) {
-        const nonThought = candParts.filter(
-          (p) => p && !p.thought && typeof p.text === "string" && p.text.trim().length > 0
-        );
-        if (nonThought.length > 0) {
-          text = nonThought.map((p) => p.text.trim()).join(" ");
-        } else {
-          const anyText = candParts.find((p) => p && typeof p.text === "string" && p.text.trim().length > 0);
-          if (anyText) text = anyText.text.trim();
-        }
-      }
-      return typeof text === "string" && text.trim().length > 0
-        ? { text: text.trim(), retries429 }
-        : { error: "empty_gemini_reply", retries429 };
+      return { error: "gemini_api_error_404: No available Gemini model found", retries429 };
     } catch (e) {
       if (isAborted() || abortController?.signal?.aborted) return { error: "batch_aborted" };
       if (e?.name === "AbortError") return { error: "gemini_fetch_timeout" };
@@ -1016,6 +1164,11 @@
     };
 
     const getPhotoId = () => options.photoId || parseCurrentPhotoId() || "unknown";
+    const emitProgress = (step, detail) => {
+      try {
+        options.onProgress?.(step, detail);
+      } catch (e) {}
+    };
     const logStep = (step, details) => {
       if (!options.verbose) return;
       appendAiDescLog(
@@ -1114,6 +1267,7 @@
       const prePanelUrlPhotoId = parseCurrentPhotoId();
       recordObservedPhotoId(prePanelUrlPhotoId);
 
+      emitProgress("opening_panel");
       logStep("panel_open_start");
       const panelStart = performance.now();
       const panelRes = await dom.ensureInfoPanelOpen();
@@ -1157,6 +1311,7 @@
         timing.generateMs = 0;
         logStep("stack_caption_reused", `reusing stack caption (${finalCaption.length} chars)`);
       } else {
+        emitProgress("reading_metadata");
         logStep("metadata_fetch_start");
         const metaStart = performance.now();
         metadata = await dom.extractMetadataWithStabilization();
@@ -1198,6 +1353,7 @@
         const instrText = buildInstruction(metadata, lang);
         const genStart = performance.now();
         let genErrorDetail = null;
+        emitProgress("preparing_image");
 
         if (options.model === "cloud") {
           let apiKeyVal = null;
@@ -1215,8 +1371,27 @@
               instruction: instrText,
               imgSrc: photoImg,
               lang,
-              onRetry: (attempt, waitMs) => logStep("cloud_retry_429", `attempt=${attempt} wait=${waitMs}ms`)
+              onStatus: (step, detail) => {
+                emitProgress(step, detail);
+                if (step === "calling_cloud") logStep("cloud_request", `model=${detail}`);
+                else if (step === "discovering_models") logStep("cloud_discover", "listing available Gemini models");
+                else if (step === "cloud_fallback") {
+                  logStep("cloud_fallback", `${detail.from} -> ${detail.to} (${detail.reason})`);
+                } else if (step === "cloud_thinking_fallback") {
+                  logStep("cloud_thinking_fallback", `mode=${detail}`);
+                }
+              },
+              onRetry: (attempt, waitMs) => {
+                emitProgress("cloud_retry_429", { attempt, secs: Math.max(1, Math.round(waitMs / 1000)) });
+                logStep("cloud_retry_429", `attempt=${attempt} wait=${waitMs}ms`);
+              }
             });
+            logStep(
+              "cloud_response",
+              `model=${cloudRes?.model || DEFAULT_CLOUD_MODEL} ok=${Boolean(cloudRes && !cloudRes.error)} ${Math.round(
+                performance.now() - genStart
+              )}ms${cloudRes?.error ? " err=" + cloudRes.error : ""}`
+            );
             if (cloudRes?.error === "batch_aborted") {
               return finish(false, "batch_aborted", "cancelled by user");
             }
@@ -1235,7 +1410,9 @@
           timing.generateMs = Math.round(performance.now() - genStart);
           if (!finalCaption) return finish(false, "skipped_cloud_error", genErrorDetail || "cloud model failed");
         } else {
+          emitProgress("calling_local");
           const avail = await probeNanoAvailability();
+          logStep("local_model", `avail=${avail} backend=${activeNanoBackend} reason=${lastNanoReason || "none"}`);
           if (avail === "available" && photoImg) {
             let nanoRes = null;
             if (activeNanoBackend === "direct") {
@@ -1271,6 +1448,7 @@
           }
           timing.generateMs = Math.round(performance.now() - genStart);
           if (finalCaption === null) {
+            emitProgress("fallback_metadata");
             finalCaption = composeMetadataCaption(metadata, lang);
             if (finalCaption === null) {
               return finish(false, "skipped_no_metadata", genErrorDetail || "no metadata for fallback");
@@ -1288,11 +1466,13 @@
       const activeIdBeforePrimary = parseCurrentPhotoId() || options.photoId;
       recordObservedPhotoId(activeIdBeforePrimary);
 
+      emitProgress("writing_caption");
       const capRes = await dom.runCaption({
         text: finalCaption,
         overwrite: shouldOverwrite || hasPrefilledCaption,
         forceWrite: hasPrefilledCaption
       });
+      logStep("caption_write_done", `ok=${capRes.success} saveXhrs=${capRes.timing?.saveXhrs ?? -1}`);
       if (!capRes.success) return finish(false, capRes.error, capRes.errorDetail);
 
       const primaryTaggedId = parseCurrentPhotoId() || activeIdBeforePrimary || options.photoId;
@@ -1407,6 +1587,7 @@
               if (alreadyDoneSet.has(subPhotoId)) continue;
             }
 
+            emitProgress("propagating_stack", { idx: idx + 1, total: stackThumbs.length });
             logStep("stack_sub_start", `idx=${idx + 1}/${stackThumbs.length} id=${subPhotoId || "unknown"}`);
             if (usedTextareas.size > 0) {
               await dom.waitFor(() => {
@@ -1509,7 +1690,7 @@
 
   function resetCloudModelCache() {
     cachedWorkingCloudModel = null;
-    thinkingMode = "budget0";
+    thinkingMode = "minimal";
     try {
       if (typeof sessionStorage !== "undefined") {
         sessionStorage.removeItem("__wphotoCloudModel");

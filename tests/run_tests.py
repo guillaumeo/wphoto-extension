@@ -1724,8 +1724,8 @@ def main():
             return {{ ok: false, status: 404, text: async () => "Not Found" }};
           }}
           const body = JSON.parse(init.body);
-          if (!body.generationConfig?.thinkingConfig || body.generationConfig.thinkingConfig.thinkingBudget !== 0) {{
-            throw new Error("Expected thinkingBudget=0 in generationConfig");
+          if (!body.generationConfig?.thinkingConfig || body.generationConfig.thinkingConfig.thinkingLevel !== "minimal") {{
+            throw new Error("Expected thinkingLevel=minimal in generationConfig");
           }}
           return {{
             ok: true,
@@ -1867,7 +1867,7 @@ def main():
             throw new Error("Expected prefilledCaption to skip AI model call and write same text once: " + JSON.stringify({{ resPrefilled, fetchUrls, insertedTexts }}));
           }}
 
-          // Second cloud call should use cached gemini-2.5-flash directly without 404ing on gemini-flash-latest
+          // Second cloud call should use cached gemini-flash-lite-latest directly without 404ing on gemini-flash-latest
           fetchUrls = [];
           await window.WPhotoAiEngine.callGeminiCloud({{
             apiKey: "TEST_KEY_STACK",
@@ -1875,7 +1875,7 @@ def main():
             instruction: "Describe.",
             lang: "fr"
           }});
-          if (fetchUrls.length !== 1 || !fetchUrls[0].includes("gemini-2.5-flash")) {{
+          if (fetchUrls.length !== 1 || !fetchUrls[0].includes("gemini-flash-lite-latest")) {{
             throw new Error("Expected cachedWorkingCloudModel to call fallback directly in 1 request, got: " + JSON.stringify(fetchUrls));
           }}
 
@@ -2095,6 +2095,9 @@ def main():
           sentHeaders.push(init?.headers || {{}});
           sentBodies.push(init?.body ? JSON.parse(init.body) : null);
           if (fetchMode === "all_400") return {{ ok: false, status: 400, text: async () => "Bad API key" }};
+          if (fetchMode === "400_minimal_then_budget_200" && sentBodies.length === 1) {{
+            return {{ ok: false, status: 400, text: async () => "thinkingLevel not supported" }};
+          }}
           if (fetchMode === "400_budget_then_low_200" && sentBodies.length === 1) {{
             return {{ ok: false, status: 400, text: async () => "thinkingBudget not supported" }};
           }}
@@ -2118,13 +2121,29 @@ def main():
         }};
 
         (async () => {{
-          // 1. All 400 (bad key) tries budget0 -> low -> none and must NOT persist downgraded thinkingMode
+          // 1. All 400 (bad key) tries minimal -> budget0 -> low -> none and must NOT persist downgraded thinkingMode
           await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "BAD", instruction: "Describe." }});
-          if (sentBodies.length !== 3 || sessionMap.has("__wphotoThinkingMode")) {{
-            throw new Error("Expected 3 mode attempts and no cached thinkingMode on bad key: " + JSON.stringify({{ sentBodies, cached: sessionMap.get("__wphotoThinkingMode") }}));
+          if (sentBodies.length !== 4 || sessionMap.has("__wphotoThinkingMode")) {{
+            throw new Error("Expected 4 mode attempts and no cached thinkingMode on bad key: " + JSON.stringify({{ sentBodies, cached: sessionMap.get("__wphotoThinkingMode") }}));
           }}
 
-          // 2. Gemini 3+ 400 on thinkingBudget:0 falls back to thinkingLevel:"low" with maxOutputTokens:1024
+          // 2. 400 on thinkingLevel:"minimal" falls back to thinkingBudget:0 with maxOutputTokens:250
+          sentBodies = [];
+          fetchMode = "400_minimal_then_budget_200";
+          const okBudget = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
+          if (
+            okBudget.error ||
+            sentBodies.length !== 2 ||
+            sentBodies[0].generationConfig.thinkingConfig?.thinkingLevel !== "minimal" ||
+            sentBodies[0].generationConfig.maxOutputTokens !== 1024 ||
+            sentBodies[1].generationConfig.thinkingConfig?.thinkingBudget !== 0 ||
+            sentBodies[1].generationConfig.maxOutputTokens !== 250 ||
+            sessionMap.get("__wphotoThinkingMode") !== "budget0"
+          ) {{
+            throw new Error("Expected minimal -> budget0 fallback with 250 tokens: " + JSON.stringify(sentBodies));
+          }}
+
+          // 3. 400 on thinkingBudget:0 falls back to thinkingLevel:"low" with maxOutputTokens:1024
           sentBodies = [];
           fetchMode = "400_budget_then_low_200";
           const okLow = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
@@ -2148,7 +2167,7 @@ def main():
             throw new Error("Expected cached thinkingMode=low in 1 request: " + JSON.stringify(sentBodies));
           }}
 
-          // 3. 400 on thinkingLevel:"low" falls back to omitting thinkingConfig with maxOutputTokens:1024
+          // 4. 400 on thinkingLevel:"low" falls back to omitting thinkingConfig with maxOutputTokens:1024
           sentBodies = [];
           fetchMode = "400_low_then_none_200";
           const okNone = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
@@ -2171,8 +2190,8 @@ def main():
             throw new Error("Expected thinkingMode=none to persist: " + JSON.stringify(sentBodies));
           }}
 
-          // 4. Cross-navigation cache persistence: reload ai-engine.js with seeded sessionStorage
-          sessionMap.set("__wphotoCloudModel", "gemini-2.5-flash");
+          // 5. Cross-navigation cache persistence: reload ai-engine.js with arbitrary discovered model in sessionStorage
+          sessionMap.set("__wphotoCloudModel", "gemini-3.5-flash-lite");
           sessionMap.set("__wphotoThinkingMode", "low");
           load({ai_file});
           sentUrls = [];
@@ -2182,7 +2201,7 @@ def main():
           await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
           if (
             sentUrls.length !== 1 ||
-            !sentUrls[0].includes("gemini-2.5-flash") ||
+            !sentUrls[0].includes("gemini-3.5-flash-lite") ||
             sentUrls[0].includes("key=") ||
             sentUrls[0].includes("GOOD") ||
             sentHeaders[0]["x-goog-api-key"] !== "GOOD" ||
@@ -2368,6 +2387,201 @@ def main():
         """
         assert "AI_07_OK" in run_jsc(js)
 
+    def ai_08():
+        js = f"""
+        globalThis.window = globalThis;
+        globalThis.performance = {{ now: () => Date.now() }};
+        globalThis.setTimeout = (fn) => {{ Promise.resolve().then(fn); return 1; }};
+        globalThis.clearTimeout = () => {{}};
+        globalThis.location = {{ origin: "https://photos.google.com", pathname: "/photo/CLOUD_FB" }};
+
+        const sessionMap = new Map();
+        globalThis.sessionStorage = {{
+          getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+          setItem: (k, v) => {{ sessionMap.set(k, String(v)); }},
+          removeItem: (k) => {{ sessionMap.delete(k); }}
+        }};
+
+        globalThis.chrome = {{
+          storage: {{ local: {{ get: async (k) => (k === "geminiApiKey" ? {{ geminiApiKey: "KEY_FB" }} : ({{}})), set: async () => {{}} }} }},
+          runtime: {{ sendMessage: (m, cb) => cb && cb({{ ok: true }}) }}
+        }};
+
+        let imgFetchCalls = [];
+        globalThis.createImageBitmap = async () => ({{ width: 800, height: 600, close() {{}} }});
+        globalThis.document = {{
+          createElement: (tag) => (tag === "canvas" ? {{ width: 0, height: 0, getContext: () => ({{ drawImage: () => {{}} }}), toDataURL: () => "data:image/jpeg;base64,SIZEDB64" }} : {{}}),
+          querySelector: () => null,
+          querySelectorAll: (s) => (s === "img" ? [{{ src: "https://lh3.googleusercontent.com/abc=w1600-h1200", naturalWidth: 0, naturalHeight: 0, offsetParent: {{}} }}] : [])
+        }};
+
+        let mode = "timeout_then_ok";
+        let fetched = [];
+        let statusEvents = [];
+        globalThis.fetch = async (url, init) => {{
+          if (url.includes("googleusercontent.com")) {{
+            imgFetchCalls.push({{ url, credentials: init?.credentials }});
+            if (init?.credentials === "omit") return {{ ok: false, status: 403 }};
+            return {{ ok: true, status: 200, blob: async () => ({{}}) }};
+          }}
+          if (url.includes("/v1beta/models?")) {{
+            if (mode === "discover_ok") {{
+              return {{
+                ok: true,
+                status: 200,
+                json: async () => ({{
+                  models: [
+                    {{ name: "models/gemini-2.0-flash", supportedGenerationMethods: ["generateContent"] }},
+                    {{ name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] }},
+                    {{ name: "models/gemini-3.8-flash-tts", supportedGenerationMethods: ["generateContent"] }},
+                    {{ name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] }}
+                  ]
+                }})
+              }};
+            }}
+            if (mode === "json_404") {{
+              return {{ ok: true, status: 200, json: async () => ({{ models: [] }}) }};
+            }}
+            const e = new Error("timed out");
+            e.name = "AbortError";
+            throw e;
+          }}
+          fetched.push({{ url, body: init?.body ? JSON.parse(init.body) : null }});
+          if (mode === "timeout_then_ok" && url.includes("gemini-flash-latest")) {{
+            const e = new Error("timed out");
+            e.name = "AbortError";
+            throw e;
+          }}
+          if (mode === "503_then_ok" && url.includes("gemini-flash-latest")) {{
+            return {{ ok: false, status: 503, text: async () => "Service Unavailable" }};
+          }}
+          if (mode === "discover_ok" && (url.includes("gemini-flash-latest") || url.includes("gemini-flash-lite-latest"))) {{
+            return {{ ok: false, status: 404, text: async () => JSON.stringify({{ error: {{ code: 404, message: "Retired" }} }}) }};
+          }}
+          if (mode === "json_404") {{
+            return {{ ok: false, status: 404, text: async () => JSON.stringify({{ error: {{ code: 404, message: "Model retired" }} }}) }};
+          }}
+          if (mode === "both_timeout") {{
+            const e = new Error("timed out");
+            e.name = "AbortError";
+            throw e;
+          }}
+          return {{ ok: true, status: 200, json: async () => ({{ candidates: [{{ content: {{ parts: [{{ text: "Sunny bridge over the river." }}] }} }}] }}) }};
+        }};
+
+        load({prompts_file});
+        load({dom_file});
+        load({ai_file});
+
+        window.WPhotoDomCaption.ensureInfoPanelOpen = async () => ({{ ok: true }});
+        window.WPhotoDomCaption.findVisibleDescriptionTextarea = () => ({{ value: "" }});
+        window.WPhotoDomCaption.extractMetadataWithStabilization = async () => ({{ people: [], untaggedCount: 0, location: null, year: null }});
+        window.WPhotoDomCaption.runCaption = async () => ({{ success: true, timing: {{ textareaVisibleMs: 1, focusToInsertMs: 1, blurToSettleMs: 1, retried: false, saveXhrs: 1 }} }});
+
+        (async () => {{
+          // 1. Timeout on gemini-flash-latest falls back to gemini-flash-lite-latest (minimal), caches it, and emits status events
+          const r1 = await window.WPhotoAiEngine.callGeminiCloud({{
+            apiKey: "KEY_FB",
+            instruction: "Describe.",
+            onStatus: (step, detail) => statusEvents.push({{ step, detail }})
+          }});
+          if (
+            r1.error ||
+            r1.model !== "gemini-flash-lite-latest" ||
+            fetched.length !== 2 ||
+            !fetched[1].url.includes("gemini-flash-lite-latest") ||
+            fetched[1].body.generationConfig.thinkingConfig?.thinkingLevel !== "minimal" ||
+            sessionMap.get("__wphotoCloudModel") !== "gemini-flash-lite-latest" ||
+            !statusEvents.some((e) => e.step === "calling_cloud") ||
+            !statusEvents.some((e) => e.step === "cloud_fallback" && e.detail.reason === "timeout")
+          ) {{
+            throw new Error("Timeout fallback failed: " + JSON.stringify({{ r1, fetched, statusEvents, cached: sessionMap.get("__wphotoCloudModel") }}));
+          }}
+
+          // 2. HTTP 503 on gemini-flash-latest falls back to gemini-flash-lite-latest
+          window.WPhotoAiEngine.resetCloudModelCache();
+          fetched = [];
+          statusEvents = [];
+          mode = "503_then_ok";
+          const r2 = await window.WPhotoAiEngine.callGeminiCloud({{
+            apiKey: "KEY_FB",
+            instruction: "Describe.",
+            onStatus: (step, detail) => statusEvents.push({{ step, detail }})
+          }});
+          if (r2.error || r2.model !== "gemini-flash-lite-latest" || !statusEvents.some((e) => e.step === "cloud_fallback" && e.detail.reason === "http_503")) {{
+            throw new Error("503 fallback failed: " + JSON.stringify({{ r2, statusEvents }}));
+          }}
+
+          // 3. Double timeout returns exact gemini_fetch_timeout and does NOT cache fallback model
+          window.WPhotoAiEngine.resetCloudModelCache();
+          fetched = [];
+          mode = "both_timeout";
+          const r3 = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "KEY_FB", instruction: "Describe." }});
+          if (r3.error !== "gemini_fetch_timeout" || fetched.length !== 2 || sessionMap.has("__wphotoCloudModel")) {{
+            throw new Error("Double timeout failed: " + JSON.stringify({{ r3, fetched, cached: sessionMap.get("__wphotoCloudModel") }}));
+          }}
+
+          // 4. Live /v1beta/models discovery skips 2.0 and -tts, picks gemini-3.8-flash, caches it, and emits events
+          window.WPhotoAiEngine.resetCloudModelCache();
+          fetched = [];
+          statusEvents = [];
+          mode = "discover_ok";
+          const rDisc = await window.WPhotoAiEngine.callGeminiCloud({{
+            apiKey: "KEY_FB",
+            instruction: "Describe.",
+            onStatus: (step, detail) => statusEvents.push({{ step, detail }})
+          }});
+          if (
+            rDisc.error ||
+            rDisc.model !== "gemini-3.8-flash" ||
+            sessionMap.get("__wphotoCloudModel") !== "gemini-3.8-flash" ||
+            !statusEvents.some((e) => e.step === "discovering_models") ||
+            !statusEvents.some((e) => e.step === "cloud_fallback" && e.detail.to === "gemini-3.8-flash")
+          ) {{
+            throw new Error("Model discovery failed: " + JSON.stringify({{ rDisc, fetched, statusEvents, cached: sessionMap.get("__wphotoCloudModel") }}));
+          }}
+
+          // 5. Clean JSON error message extraction
+          window.WPhotoAiEngine.resetCloudModelCache();
+          fetched = [];
+          mode = "json_404";
+          const rJsonErr = await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "KEY_FB", instruction: "Describe." }});
+          if (rJsonErr.error !== "gemini_api_error_404: Model retired") {{
+            throw new Error("Expected clean JSON error extraction, got: " + JSON.stringify(rJsonErr));
+          }}
+
+          // 4. Sized authenticated image fetch ([sizedUrl, "include"]) happens before full-res, and runAiDescription emits onProgress
+          mode = "ok";
+          imgFetchCalls = [];
+          const progSteps = [];
+          globalThis.document.querySelectorAll = (s) => (s === "img" ? [{{ src: "https://lh3.googleusercontent.com/abc=w1600-h1200", naturalWidth: 1600, naturalHeight: 1200, offsetParent: {{}} }}] : []);
+          // Force canvas path on DOM img to fail so fetch path executes
+          let canvasCalls = 0;
+          globalThis.document.createElement = (tag) => (tag === "canvas" ? {{
+            width: 0,
+            height: 0,
+            getContext: () => ({{ drawImage: () => {{ if (++canvasCalls === 1) throw new Error("tainted"); }} }}),
+            toDataURL: () => "data:image/jpeg;base64,SIZEDB64"
+          }} : {{}});
+          const rRun = await window.WPhotoAiEngine.runAiDescription({{
+            photoId: "CLOUD_FB",
+            model: "cloud",
+            lang: "en",
+            onProgress: (step) => progSteps.push(step)
+          }});
+          if (!rRun.success) throw new Error("runAiDescription failed: " + JSON.stringify(rRun));
+          if (imgFetchCalls.length < 2 || imgFetchCalls[0].credentials !== "omit" || !imgFetchCalls[1].url.endsWith("=w768-h768") || imgFetchCalls[1].credentials !== "include") {{
+            throw new Error("Expected [sizedUrl, include] before full-res fetch: " + JSON.stringify(imgFetchCalls));
+          }}
+          for (const reqStep of ["opening_panel", "reading_metadata", "preparing_image", "calling_cloud", "writing_caption"]) {{
+            if (!progSteps.includes(reqStep)) throw new Error("Missing onProgress step '" + reqStep + "' in " + JSON.stringify(progSteps));
+          }}
+
+          print("AI_08_OK");
+        }})();
+        """
+        assert "AI_08_OK" in run_jsc(js)
+
     runner.run_test(
         "AI-05",
         "Info panel failure propagation, unowned/video fast-fail, pre-hydration break, missing key & listener cleanup",
@@ -2382,6 +2596,11 @@ def main():
         "AI-07",
         "Local Nano 3-tier backend (direct, MAIN, SW), multimodal fallback opts & diagnostic reason reporting",
         ai_07,
+    )
+    runner.run_test(
+        "AI-08",
+        "Cloud timeout/503/404 evergreen fallback, live model discovery, JSON error cleanup & onProgress callbacks",
+        ai_08,
     )
 
     # -------------------------------------------------------------------------
@@ -3421,6 +3640,220 @@ def main():
         """
         assert "UI_03_OK" in run_jsc(js)
 
+    def ui_04():
+        js = f"""
+        globalThis.window = globalThis;
+        globalThis.performance = {{ now: () => Date.now() }};
+        const timers = new Map();
+        let tSeq = 0;
+        globalThis.setTimeout = (fn, ms) => {{
+          const id = ++tSeq;
+          timers.set(id, {{ fn, ms }});
+          return id;
+        }};
+        globalThis.clearTimeout = (id) => {{ timers.delete(id); }};
+        globalThis.setInterval = () => 1;
+        globalThis.clearInterval = () => {{}};
+        globalThis.innerWidth = 1280;
+        globalThis.innerHeight = 800;
+        globalThis.addEventListener = () => {{}};
+        globalThis.MutationObserver = class {{ observe() {{}} }};
+        globalThis.getComputedStyle = () => ({{ backgroundColor: "rgb(255, 255, 255)", overflowY: "visible" }});
+        let currentPath = "/photo/E1";
+        globalThis.location = {{
+          get pathname() {{ return currentPath; }},
+          get href() {{ return "https://photos.google.com" + currentPath; }},
+          set href(v) {{ const m = v.match(/https:\\/\\/photos\\.google\\.com(\\/.*)$/); currentPath = m ? m[1] : v; }},
+          reload() {{}}
+        }};
+
+        const storageData = {{}};
+        const elementsById = {{}};
+        function makeEl(tag) {{
+          let _innerHTML = "";
+          return {{
+            tagName: tag.toUpperCase(),
+            id: "",
+            className: "",
+            textContent: "",
+            get innerHTML() {{ return _innerHTML; }},
+            set innerHTML(v) {{ _innerHTML = v; if (v === "") this.children = []; }},
+            style: {{}},
+            attrs: {{}},
+            children: [],
+            listeners: {{}},
+            parentElement: null,
+            offsetParent: {{}},
+            setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+            getAttribute(k) {{ return k in this.attrs ? this.attrs[k] : null; }},
+            removeAttribute(k) {{ delete this.attrs[k]; }},
+            appendChild(c) {{ c.parentElement = this; this.children.push(c); if (c.id) elementsById[c.id] = c; return c; }},
+            remove() {{ if (this.id) delete elementsById[this.id]; }},
+            addEventListener(ev, fn) {{ this.listeners[ev] = fn; }},
+            getBoundingClientRect() {{ return {{ left: 900, top: 20, right: 1000, bottom: 56, width: 100, height: 36 }}; }},
+            querySelector: () => null,
+            querySelectorAll(sel) {{
+              const out = [];
+              const walk = (n) => {{
+                for (const c of n.children || []) {{
+                  if (sel === "button" && c.tagName === "BUTTON") out.push(c);
+                  if (sel === ".wphoto-status-step" && c.className === "wphoto-status-step") out.push(c);
+                  if (sel === ".wphoto-status-error" && c.className === "wphoto-status-error") out.push(c);
+                  walk(c);
+                }}
+              }};
+              walk(this);
+              return out;
+            }}
+          }};
+        }}
+
+        let attachResp = {{ ok: true }};
+        const bodyEl = makeEl("body");
+        globalThis.chrome = {{
+          runtime: {{
+            id: "ext_ok",
+            onMessage: {{ addListener: () => {{}} }},
+            sendMessage: (m, cb) => {{
+              if (m.type === "BATCH_ATTACH") return cb && cb(attachResp);
+              cb && cb({{ ok: true }});
+            }}
+          }},
+          storage: {{
+            local: {{
+              get: async (k) => (typeof k === "string" ? {{ [k]: storageData[k] }} : ({{ ...storageData }})),
+              set: async (o) => {{ Object.assign(storageData, o); }},
+              remove: async (k) => {{ delete storageData[k]; }}
+            }},
+            onChanged: {{ addListener: () => {{}} }}
+          }}
+        }};
+        globalThis.document = {{
+          readyState: "complete",
+          documentElement: null,
+          body: bodyEl,
+          createElement: (t) => makeEl(t),
+          getElementById: (id) => elementsById[id] || null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          addEventListener: () => {{}}
+        }};
+
+        load({prompts_file});
+        load({sel_file});
+        load({dom_file});
+        load({ai_file});
+        load({runner_file});
+        load({ui_file});
+
+        (async () => {{
+          await Promise.resolve();
+          await Promise.resolve();
+
+          // 1. Live activity formatting + mid-batch error callout
+          window.WPhotoUi.state.lang = "en";
+          const stepCases = [
+            [{{ step: "calling_cloud", detail: "gemini-flash-latest" }}, "gemini-flash-latest"],
+            [{{ step: "discovering_models", detail: "" }}, "available Gemini model"],
+            [{{ step: "cloud_fallback", detail: {{ to: "gemini-flash-lite-latest" }} }}, "gemini-flash-lite-latest"],
+            [{{ step: "cloud_retry_429", detail: {{ attempt: 2, secs: 5 }} }}, "5s"],
+            [{{ step: "writing_caption", detail: "" }}, "Writing description"]
+          ];
+          for (const [act, expected] of stepCases) {{
+            const txt = window.WPhotoUi.formatLiveStep(act, "en");
+            if (!txt.includes(expected)) throw new Error("formatLiveStep mismatch: " + txt);
+          }}
+          for (const [lang, needle] of [["en", "unavailable or retired"], ["fr", "indisponible ou retiré"], ["es", "no está disponible o fue retirado"]]) {{
+            const err404 = window.WPhotoUi.formatBatchError("gemini_api_error_404: Model retired", lang);
+            if (!err404.includes(needle) || !err404.includes("gemini_api_error_404")) {{
+              throw new Error("404 formatBatchError mismatch for " + lang + ": " + err404);
+            }}
+          }}
+
+          const origGetLive = window.WPhotoBatchRunner.getLiveActivity;
+          window.WPhotoBatchRunner.getLiveActivity = () => ({{ step: "calling_cloud", detail: "gemini-flash-latest" }});
+          window.WPhotoUi.state.activeBatch = {{
+            photoIds: ["P1", "P2"],
+            completedIds: [],
+            skippedIds: ["P1"],
+            failedIds: [],
+            errorCount: 1,
+            lastError: "gemini_fetch_timeout",
+            completedAt: null,
+            lastReason: null,
+            options: {{ lang: "en" }}
+          }};
+          window.WPhotoUi.renderStatusBar();
+          const barRun = elementsById["wphoto-status-bar"];
+          const stepEls = barRun.querySelectorAll(".wphoto-status-step");
+          const errEls = barRun.querySelectorAll(".wphoto-status-error");
+          if (stepEls.length !== 1 || !stepEls[0].textContent.includes("gemini-flash-latest")) {{
+            throw new Error("Expected live step element while running");
+          }}
+          if (errEls.length !== 1 || !errEls[0].textContent.includes("timed out") || !errEls[0].textContent.includes("gemini_fetch_timeout")) {{
+            throw new Error("Expected mid-batch error banner with friendly text and raw code");
+          }}
+          window.WPhotoBatchRunner.getLiveActivity = origGetLive;
+
+          // 2. Finished batch with gemini_fetch_timeout: EN/FR/ES friendly text, Download log button, NO auto-dismiss
+          timers.clear();
+          window.WPhotoUi.state.activeBatch = {{
+            photoIds: ["P1", "P2"],
+            completedIds: [],
+            skippedIds: ["P1", "P2"],
+            failedIds: [],
+            errorCount: 2,
+            recentErrors: [
+              {{ photoNum: 1, code: "skipped_cloud_error", detail: "gemini_fetch_timeout" }},
+              {{ photoNum: 2, code: "skipped_cloud_error", detail: "gemini_fetch_timeout" }}
+            ],
+            lastError: "gemini_fetch_timeout",
+            completedAt: Date.now(),
+            lastReason: null,
+            options: {{ lang: "en", verbose: false }}
+          }};
+          for (const [lang, needle] of [["en", "timed out"], ["fr", "Délai dépassé"], ["es", "agotó el tiempo"]]) {{
+            window.WPhotoUi.state.lang = lang;
+            window.WPhotoUi.renderStatusBar();
+            const msg = elementsById["wphoto-status-bar"].children[0].textContent;
+            if (!msg.includes(needle) || !msg.includes("gemini_fetch_timeout")) {{
+              throw new Error("Localized error text mismatch for " + lang + ": " + msg);
+            }}
+          }}
+          window.WPhotoUi.state.lang = "en";
+          window.WPhotoUi.renderStatusBar();
+          const finishBtns = elementsById["wphoto-status-bar"].querySelectorAll("button").map((b) => b.textContent);
+          if (!finishBtns.includes("Download log") || !finishBtns.includes("Dismiss")) {{
+            throw new Error("Expected Download log and Dismiss buttons on error finish: " + JSON.stringify(finishBtns));
+          }}
+          if (timers.size !== 0) {{
+            throw new Error("Expected zero auto-dismiss timers when batch finished with errors, got: " + timers.size);
+          }}
+
+          // 3. Batch runner records errorCount & recentErrors on skipped_cloud_error and step attach failure
+          window.WPhotoAiEngine.runAiDescription = async () => ({{
+            success: false,
+            error: "skipped_cloud_error",
+            errorDetail: "gemini_fetch_timeout",
+            timing: {{}}
+          }});
+          await window.WPhotoBatchRunner.kickOffBatch({{ photoIds: ["E1"], originUrl: "https://photos.google.com/album/A1" }});
+          if (storageData.activeBatch.errorCount !== 1 || storageData.activeBatch.recentErrors.length !== 1 || storageData.activeBatch.recentErrors[0].detail !== "gemini_fetch_timeout") {{
+            throw new Error("Expected errorCount & recentErrors on skipped_cloud_error: " + JSON.stringify(storageData.activeBatch));
+          }}
+
+          delete storageData.activeBatch;
+          attachResp = {{ ok: false, error: "attach_denied" }};
+          await window.WPhotoBatchRunner.kickOffBatch({{ photoIds: ["E2"], originUrl: "https://photos.google.com/album/A1" }});
+          if (storageData.activeBatch.errorCount !== 1 || storageData.activeBatch.lastError !== "attach_denied" || storageData.activeBatch.recentErrors[0].code !== "attach_denied") {{
+            throw new Error("Expected errorCount & recentErrors on attach failure: " + JSON.stringify(storageData.activeBatch));
+          }}
+
+          print("UI_04_OK");
+        }})();
+        """
+        assert "UI_04_OK" in run_jsc(js)
+
     runner.run_test(
         "UI-01",
         "Single menu renders EN/FR/ES, Cloud/Local, Overwrite No/Yes, API Key-only settings, and zero icons",
@@ -3435,6 +3868,11 @@ def main():
         "UI-03",
         "API key save error handling, quota recovery, draft preservation, callback storage & Local checking/reason UI",
         ui_03,
+    )
+    runner.run_test(
+        "UI-04",
+        "Progress dialog live steps, EN/FR/ES error messages, persistent error display, Download log & error tracking",
+        ui_04,
     )
     runner.run_test(
         "RUN-01",

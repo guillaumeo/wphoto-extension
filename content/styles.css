@@ -16,6 +16,8 @@
   --wphoto-on-primary: #ffffff;
   --wphoto-tonal-bg: #e8f0fe;
   --wphoto-tonal-text: #1967d2;
+  --wphoto-error: #c5221f;
+  --wphoto-error-bg: rgba(197, 34, 31, 0.08);
   --wphoto-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 2px 6px 2px rgba(60, 64, 67, 0.15);
   --wphoto-font: "Google Sans", "Google Sans Text", Roboto, Arial, sans-serif;
 }
@@ -34,6 +36,8 @@
   --wphoto-on-primary: #202124;
   --wphoto-tonal-bg: rgba(138, 180, 248, 0.18);
   --wphoto-tonal-text: #8ab4f8;
+  --wphoto-error: #f28b82;
+  --wphoto-error-bg: rgba(242, 139, 130, 0.14);
   --wphoto-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.6), 0 4px 8px 3px rgba(0, 0, 0, 0.4);
 }
 
@@ -276,7 +280,40 @@
   bottom: 20px;
   z-index: 2147483644;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 12px 14px;
+  min-width: 280px;
+  max-width: 440px;
+  line-height: 1.4;
+}
+
+.wphoto-status-main {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--wphoto-text-strong);
+  word-break: break-word;
+}
+
+.wphoto-status-step {
+  font-size: 12px;
+  color: var(--wphoto-text-secondary);
+}
+
+.wphoto-status-error {
+  font-size: 12px;
+  color: var(--wphoto-error);
+  background-color: var(--wphoto-error-bg);
+  border-radius: 6px;
+  padding: 6px 8px;
+  word-break: break-word;
+}
+
+.wphoto-status-actions {
+  display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
 }

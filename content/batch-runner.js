@@ -3,7 +3,7 @@
 // 1x transient DOM retry, photo stack completion propagation, and Pause / Resume / Cancel controls.
 
 (function () {
-  const PHOTO_WALL_CLOCK_TIMEOUT_MS = 60000;
+  const PHOTO_WALL_CLOCK_TIMEOUT_MS = 90000;
   const POST_NAV_SETTLE_MS = 1100;
   const TRANSIENT_RETRY_ERRORS = new Set([
     "textarea_not_visible",
@@ -25,7 +25,14 @@
   let isBatchRunningInMemory = false;
   let activeRunGeneration = 0;
   let isBatchAborted = false;
+  let liveActivity = null;
+  let lastKnownBatch = null;
   const stateListeners = new Set();
+
+  function setLiveActivity(step, detail, photoId) {
+    liveActivity = step ? { step, detail: detail ?? "", photoId: photoId || null, updatedAt: Date.now() } : null;
+    if (lastKnownBatch) notifyStateListeners(lastKnownBatch);
+  }
 
   const isBatchActive = (b) => Boolean(b && b.completedAt === null && b.lastReason === null);
 
@@ -66,6 +73,10 @@
       activeBatch.failureReasons = activeBatch.failureReasons || {};
       activeBatch.prefilledCaptions = activeBatch.prefilledCaptions || {};
       activeBatch.stackFallbackIds = activeBatch.stackFallbackIds || {};
+      activeBatch.errorCount = typeof activeBatch.errorCount === "number" ? activeBatch.errorCount : 0;
+      activeBatch.recentErrors = Array.isArray(activeBatch.recentErrors) ? activeBatch.recentErrors : [];
+      activeBatch.currentStep = activeBatch.currentStep || null;
+      lastKnownBatch = activeBatch;
       isBatchRunningInMemory = isBatchActive(activeBatch);
       return activeBatch;
     } catch (e) {
@@ -75,6 +86,7 @@
 
   async function saveActiveBatch(batch) {
     try {
+      lastKnownBatch = batch;
       await chrome.storage.local.set({ activeBatch: batch });
       isBatchRunningInMemory = isBatchActive(batch);
       notifyStateListeners(batch);
@@ -83,6 +95,8 @@
 
   async function clearActiveBatch() {
     abortInFlightWork();
+    liveActivity = null;
+    lastKnownBatch = null;
     try {
       await chrome.storage.local.remove("activeBatch");
       isBatchRunningInMemory = false;
@@ -133,6 +147,8 @@
   }
 
   async function completeBatchAndReturn(batch) {
+    liveActivity = null;
+    batch.currentStep = null;
     batch.completedAt = Date.now();
     await saveActiveBatch(batch);
     await window.WPhotoDomCaption.sendToBackground({ type: "BATCH_DETACH" });
@@ -180,9 +196,18 @@
         batch.completedAt = Date.now();
         batch.lastReason = "cancelled";
       } else {
+        const errCode = attachRes.error || "attach_failed";
         batch.failedIds = Array.from(new Set([...batch.failedIds, photoId]));
         batch.completedAt = Date.now();
         batch.lastReason = "dom_abort";
+        batch.lastError = errCode;
+        batch.errorCount = (batch.errorCount || 0) + 1;
+        batch.recentErrors = [
+          ...(batch.recentErrors || []),
+          { photoNum: idx + 1, code: errCode, detail: errCode }
+        ].slice(-5);
+        batch.currentStep = null;
+        liveActivity = null;
       }
       await saveActiveBatch(batch);
       await dom.sendToBackground({ type: "BATCH_DETACH" });
@@ -199,7 +224,12 @@
           ...batch.options,
           photoId,
           prefilledCaption,
-          alreadyCompletedIds: batch.completedIds || []
+          alreadyCompletedIds: batch.completedIds || [],
+          onProgress: (step, detail) => {
+            if (myGen === activeRunGeneration && !isBatchAborted) {
+              setLiveActivity(step, detail, photoId);
+            }
+          }
         })
       );
     } catch (err) {
@@ -251,6 +281,7 @@
     ) {
       await saveActiveBatch({
         ...latestBatch,
+        currentStep: { step: "retrying_photo", detail: result.error },
         retriedTotal: (latestBatch.retriedTotal ?? 0) + 1,
         retryPhotoIds: {
           ...latestBatch.retryPhotoIds,
@@ -264,10 +295,18 @@
     const isSkipped = !result.success && Boolean(result.error && SKIP_ERROR_CODES.has(result.error));
     const failureReasons = { ...(latestBatch.failureReasons || {}) };
     if (!result.success && !isSkipped) failureReasons[photoId] = result.error || "unexpected";
-    const lastError =
-      !result.success && (result.error === "skipped_cloud_error" || !isSkipped)
-        ? String(result.errorDetail || result.error || "unexpected").slice(0, 90)
-        : latestBatch.lastError || null;
+    const isErrorRecord = !result.success && (result.error === "skipped_cloud_error" || !isSkipped);
+    const errDetailStr = isErrorRecord
+      ? String(result.errorDetail || result.error || "unexpected").slice(0, 200)
+      : null;
+    const lastError = isErrorRecord ? errDetailStr : latestBatch.lastError || null;
+    const errorCount = isErrorRecord ? (latestBatch.errorCount || 0) + 1 : latestBatch.errorCount || 0;
+    const recentErrors = isErrorRecord
+      ? [
+          ...(latestBatch.recentErrors || []),
+          { photoNum: idx + 1, code: result.error || "unexpected", detail: errDetailStr }
+        ].slice(-5)
+      : latestBatch.recentErrors || [];
 
     let extraCompleted = [];
     let pendingStackIds = [];
@@ -350,7 +389,10 @@
           ? latestBatch.failedIds
           : Array.from(new Set([...latestBatch.failedIds, photoId])),
       failureReasons,
-      lastError
+      lastError,
+      errorCount,
+      recentErrors,
+      currentStep: { step: "navigating", detail: "" }
     };
 
     const nextPhotoId = getNextPhotoId(nextBatch);
@@ -359,6 +401,7 @@
       return;
     }
 
+    liveActivity = null;
     await saveActiveBatch(nextBatch);
     navigateToPhoto(nextPhotoId);
   }
@@ -393,17 +436,24 @@
       completedAt: null,
       lastReason: null,
       lastError: null,
+      errorCount: 0,
+      recentErrors: [],
+      currentStep: { step: "navigating", detail: "" },
       originUrl: originUrl || location.href
     };
 
     if (!attachRes.ok) {
+      const errCode = attachRes.error || "attach_failed";
       await saveActiveBatch({
         ...batch,
         completedAt: Date.now(),
         lastReason: "dom_abort",
-        lastError: attachRes.error || "attach_failed"
+        lastError: errCode,
+        errorCount: 1,
+        recentErrors: [{ photoNum: 1, code: errCode, detail: errCode }],
+        currentStep: null
       });
-      return { started: false, error: attachRes.error || "attach_failed" };
+      return { started: false, error: errCode };
     }
 
     await saveActiveBatch(batch);
@@ -430,10 +480,12 @@
 
   async function stopBatchWithReason(reason) {
     abortInFlightWork();
+    liveActivity = null;
     const batch = await loadActiveBatch();
     if (batch && batch.completedAt === null) {
       batch.lastReason = reason;
       batch.completedAt = Date.now();
+      batch.currentStep = null;
       await saveActiveBatch(batch);
       await window.WPhotoDomCaption.sendToBackground({ type: "BATCH_DETACH" });
     }
@@ -492,7 +544,11 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === "local" && changes.activeBatch) {
         const nextVal = changes.activeBatch.newValue || null;
-        if (!isBatchActive(nextVal)) abortInFlightWork();
+        lastKnownBatch = nextVal;
+        if (!isBatchActive(nextVal)) {
+          liveActivity = null;
+          abortInFlightWork();
+        }
         notifyStateListeners(nextVal);
       }
     });
@@ -510,6 +566,7 @@
     saveActiveBatch,
     clearActiveBatch,
     getProcessedCount,
+    getLiveActivity: () => liveActivity,
     kickOffBatch,
     continueBatchIfActive,
     pauseBatch,

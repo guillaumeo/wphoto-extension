@@ -6,7 +6,7 @@ A Chrome Manifest V3 extension that generates concise, encyclopedic AI descripti
 
 - **Flexible Batch Scope**: Process either manually selected grid photos or an entire album automatically, skipping videos and unowned shared photos.
 - **Cloud & Local AI Models**:
-  - **Cloud (Gemini API)**: Uses `gemini-flash-latest` (with automatic 404 fallback to `gemini-2.5-flash`) with aspect-preserving image resizing (`<= 768px`) and automatic HTTP 429 exponential backoff.
+  - **Cloud (Gemini API)**: Uses `gemini-flash-latest` (with automatic fallback to `gemini-flash-lite-latest` and live Gemini model discovery) with aspect-preserving image resizing (`<= 768px`) and automatic HTTP 429 exponential backoff.
   - **Local (Gemini Nano)**: Uses Chrome's on-device `LanguageModel` API when available, with automatic metadata fallback (tagged people, place, and year) when local AI is unavailable.
 - **Metadata-Aware Prompts**: Extracts tagged people's first names, untagged people counts, place names, and years from the Google Photos Info panel while following neutral documentary caption guidelines.
 - **Photo Stack Propagation**: Detects photo stacks and shares the generated caption across items in the stack without redundant model calls.

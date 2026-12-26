@@ -88,6 +88,35 @@
       statusCancelled: (done, skipped) => `Cancelled: ${done} described, ${skipped} skipped`,
       statusFinished: (done, skipped, failed) =>
         `Finished: ${done} described, ${skipped} skipped, ${failed} failed`,
+      statusFailedSuffix: (n) => `, ${n} failed`,
+      stepNavigating: "Opening photo...",
+      stepOpeningPanel: "Opening info panel...",
+      stepReadingMetadata: "Reading people & location...",
+      stepPreparingImage: "Preparing photo...",
+      stepCallingCloud: (model) => `Generating with ${model}...`,
+      stepDiscoveringModels: "Searching for an available Gemini model...",
+      stepCloudFallback: (to) => `Primary model slow/unavailable — trying ${to}...`,
+      stepCloudThinkingFallback: "Adjusting cloud model settings...",
+      stepCloudRetry429: (attempt, secs) => `Rate limited — retrying in ${secs}s (attempt ${attempt})...`,
+      stepCallingLocal: "Generating with local Gemini Nano...",
+      stepFallbackMetadata: "Using photo metadata fallback...",
+      stepWritingCaption: "Writing description...",
+      stepPropagatingStack: (idx, total) => `Applying to photo stack (${idx}/${total})...`,
+      stepRetryingPhoto: "Retrying photo after UI hiccup...",
+      lastErrorPrefix: (count) => (count > 1 ? `Last error (${count} total): ` : "Error: "),
+      errorsSummary: (count) => `${count} photo${count === 1 ? "" : "s"} had errors.`,
+      errTimeout: "Cloud AI request timed out (model was slow or overloaded). Retry or check your network.",
+      errMissingKey: "Missing Gemini API key. Open AI Plus → API Key to configure it.",
+      errAuthRejected: "API key was rejected or lacks permission. Verify your key in AI Plus → API Key.",
+      errRateLimit: "Gemini API rate limit or quota exceeded. Wait a moment or check your quota.",
+      errModelUnavailable: "Requested Gemini model is unavailable or retired. Refresh Google Photos to retry with automatic model discovery.",
+      errServer: "Gemini API server error. Try again shortly.",
+      errNetwork: "Network error contacting Gemini API. Check your connection.",
+      errEmptyReply: "Cloud AI returned an empty response.",
+      errInfoPanel: "Could not open or read the Google Photos info panel.",
+      errFocusField: "Could not focus the description field.",
+      errPhotoTimeout: "Timed out waiting for this photo to finish.",
+      errAttach: "Could not attach Chrome debugger to automate input.",
       pauseBtn: "Pause",
       cancelBtn: "Cancel",
       resumeBtn: "Resume",
@@ -151,6 +180,35 @@
         `Annulé : ${done} décrite${done > 1 ? "s" : ""}, ${skipped} ignorée${skipped > 1 ? "s" : ""}`,
       statusFinished: (done, skipped, failed) =>
         `Terminé : ${done} décrite${done > 1 ? "s" : ""}, ${skipped} ignorée${skipped > 1 ? "s" : ""}, ${failed} échec${failed > 1 ? "s" : ""}`,
+      statusFailedSuffix: (n) => `, ${n} échec${n > 1 ? "s" : ""}`,
+      stepNavigating: "Ouverture de la photo...",
+      stepOpeningPanel: "Ouverture du panneau d'infos...",
+      stepReadingMetadata: "Lecture des personnes et du lieu...",
+      stepPreparingImage: "Préparation de la photo...",
+      stepCallingCloud: (model) => `Génération avec ${model}...`,
+      stepDiscoveringModels: "Recherche d'un modèle Gemini disponible...",
+      stepCloudFallback: (to) => `Modèle principal lent/indisponible — essai de ${to}...`,
+      stepCloudThinkingFallback: "Ajustement des paramètres du modèle...",
+      stepCloudRetry429: (attempt, secs) => `Limite atteinte — nouvel essai dans ${secs}s (essai ${attempt})...`,
+      stepCallingLocal: "Génération avec Gemini Nano local...",
+      stepFallbackMetadata: "Utilisation des métadonnées de la photo...",
+      stepWritingCaption: "Écriture de la description...",
+      stepPropagatingStack: (idx, total) => `Application à la pile (${idx}/${total})...`,
+      stepRetryingPhoto: "Nouvel essai après un souci d'interface...",
+      lastErrorPrefix: (count) => (count > 1 ? `Dernière erreur (${count} au total) : ` : "Erreur : "),
+      errorsSummary: (count) => `${count} photo${count > 1 ? "s ont" : " a"} rencontré une erreur.`,
+      errTimeout: "Délai dépassé pour la requête IA Cloud (modèle lent ou surchargé). Réessayez ou vérifiez le réseau.",
+      errMissingKey: "Clé API Gemini manquante. Ouvrez AI Plus → Clé API pour la configurer.",
+      errAuthRejected: "Clé API refusée ou autorisation insuffisante. Vérifiez votre clé dans AI Plus → Clé API.",
+      errRateLimit: "Limite ou quota de l'API Gemini atteint. Patientez ou vérifiez votre quota.",
+      errModelUnavailable: "Le modèle Gemini demandé est indisponible ou retiré. Actualisez Google Photos pour réessayer avec la détection automatique.",
+      errServer: "Erreur serveur de l'API Gemini. Réessayez plus tard.",
+      errNetwork: "Erreur réseau lors de l'appel à l'API Gemini. Vérifiez votre connexion.",
+      errEmptyReply: "L'IA Cloud a renvoyé une réponse vide.",
+      errInfoPanel: "Impossible d'ouvrir ou de lire le panneau d'infos Google Photos.",
+      errFocusField: "Impossible de sélectionner le champ de description.",
+      errPhotoTimeout: "Délai dépassé pour le traitement de cette photo.",
+      errAttach: "Impossible d'attacher le débogueur Chrome pour automatiser la saisie.",
       pauseBtn: "Pause",
       cancelBtn: "Annuler",
       resumeBtn: "Reprendre",
@@ -214,6 +272,35 @@
         `Cancelado: ${done} descrita${done === 1 ? "" : "s"}, ${skipped} omitida${skipped === 1 ? "" : "s"}`,
       statusFinished: (done, skipped, failed) =>
         `Finalizado: ${done} descrita${done === 1 ? "" : "s"}, ${skipped} omitida${skipped === 1 ? "" : "s"}, ${failed} fallida${failed === 1 ? "" : "s"}`,
+      statusFailedSuffix: (n) => `, ${n} fallida${n === 1 ? "" : "s"}`,
+      stepNavigating: "Abriendo foto...",
+      stepOpeningPanel: "Abriendo panel de información...",
+      stepReadingMetadata: "Leyendo personas y ubicación...",
+      stepPreparingImage: "Preparando foto...",
+      stepCallingCloud: (model) => `Generando con ${model}...`,
+      stepDiscoveringModels: "Buscando un modelo Gemini disponible...",
+      stepCloudFallback: (to) => `Modelo principal lento/no disponible — probando ${to}...`,
+      stepCloudThinkingFallback: "Ajustando parámetros del modelo...",
+      stepCloudRetry429: (attempt, secs) => `Límite alcanzado — reintentando en ${secs}s (intento ${attempt})...`,
+      stepCallingLocal: "Generando con Gemini Nano local...",
+      stepFallbackMetadata: "Usando metadatos de la foto...",
+      stepWritingCaption: "Escribiendo descripción...",
+      stepPropagatingStack: (idx, total) => `Aplicando a la pila (${idx}/${total})...`,
+      stepRetryingPhoto: "Reintentando foto tras un fallo de interfaz...",
+      lastErrorPrefix: (count) => (count > 1 ? `Último error (${count} en total): ` : "Error: "),
+      errorsSummary: (count) => `${count} foto${count === 1 ? "" : "s tuvieron"} error${count === 1 ? "" : "es"}.`,
+      errTimeout: "La solicitud a la IA en la nube agotó el tiempo de espera. Reintenta o revisa tu conexión.",
+      errMissingKey: "Falta la clave API de Gemini. Abre AI Plus → Clave API para configurarla.",
+      errAuthRejected: "La clave API fue rechazada o no tiene permisos. Verifica tu clave en AI Plus → Clave API.",
+      errRateLimit: "Límite o cuota de la API de Gemini excedido. Espera un momento o revisa tu cuota.",
+      errModelUnavailable: "El modelo Gemini solicitado no está disponible o fue retirado. Actualiza Google Photos para reintentar con detección automática.",
+      errServer: "Error del servidor de la API de Gemini. Inténtalo de nuevo más tarde.",
+      errNetwork: "Error de red al contactar la API de Gemini. Revisa tu conexión.",
+      errEmptyReply: "La IA en la nube devolvió una respuesta vacía.",
+      errInfoPanel: "No se pudo abrir o leer el panel de información de Google Photos.",
+      errFocusField: "No se pudo enfocar el campo de descripción.",
+      errPhotoTimeout: "Se agotó el tiempo de espera para procesar esta foto.",
+      errAttach: "No se pudo conectar el depurador de Chrome para automatizar la entrada.",
       pauseBtn: "Pausar",
       cancelBtn: "Cancelar",
       resumeBtn: "Reanudar",
@@ -225,6 +312,65 @@
     const base = UI_I18N[lang] || UI_I18N.en;
     const customUi = window.WPHOTO_PROMPTS?.[lang]?.ui;
     return customUi ? { ...base, ...customUi } : base;
+  }
+
+  function formatBatchError(rawError, lang) {
+    const raw = String(rawError || "").trim();
+    if (!raw) return "";
+    const t = getUiStrings(lang || state.lang || "en");
+    let friendly = "";
+    if (/gemini_fetch_timeout/i.test(raw)) friendly = t.errTimeout;
+    else if (/missing_gemini_api_key/i.test(raw)) friendly = t.errMissingKey;
+    else if (/gemini_api_error_(401|403)/i.test(raw)) friendly = t.errAuthRejected;
+    else if (/gemini_api_error_404/i.test(raw)) friendly = t.errModelUnavailable;
+    else if (/gemini_api_error_429/i.test(raw)) friendly = t.errRateLimit;
+    else if (/gemini_api_error_5\d\d/i.test(raw)) friendly = t.errServer;
+    else if (/gemini_fetch_failed/i.test(raw)) friendly = t.errNetwork;
+    else if (/empty_gemini_reply|empty caption/i.test(raw)) friendly = t.errEmptyReply;
+    else if (/info_panel_did_not_open|info_button_not_found|textarea_not_visible/i.test(raw)) friendly = t.errInfoPanel;
+    else if (/caption_focus_failed|click_dispatch_failed|insert_text_failed|key_dispatch_failed/i.test(raw)) {
+      friendly = t.errFocusField;
+    } else if (/photo_timeout/i.test(raw)) friendly = t.errPhotoTimeout;
+    else if (/attach_failed|attach_denied|not_attached/i.test(raw)) friendly = t.errAttach;
+    return friendly ? `${friendly} (${raw})` : raw;
+  }
+
+  function formatLiveStep(activity, lang) {
+    if (!activity || !activity.step) return "";
+    const t = getUiStrings(lang || state.lang || "en");
+    const d = activity.detail;
+    switch (activity.step) {
+      case "navigating":
+        return t.stepNavigating;
+      case "opening_panel":
+        return t.stepOpeningPanel;
+      case "reading_metadata":
+        return t.stepReadingMetadata;
+      case "preparing_image":
+        return t.stepPreparingImage;
+      case "calling_cloud":
+        return t.stepCallingCloud(typeof d === "string" && d ? d : "Gemini");
+      case "discovering_models":
+        return t.stepDiscoveringModels;
+      case "cloud_fallback":
+        return t.stepCloudFallback(d?.to || "gemini-flash-lite-latest");
+      case "cloud_thinking_fallback":
+        return t.stepCloudThinkingFallback;
+      case "cloud_retry_429":
+        return t.stepCloudRetry429(d?.attempt || 1, d?.secs || 2);
+      case "calling_local":
+        return t.stepCallingLocal;
+      case "fallback_metadata":
+        return t.stepFallbackMetadata;
+      case "writing_caption":
+        return t.stepWritingCaption;
+      case "propagating_stack":
+        return t.stepPropagatingStack(d?.idx || 1, d?.total || 2);
+      case "retrying_photo":
+        return t.stepRetryingPhoto;
+      default:
+        return "";
+    }
   }
 
   function maskApiKey(key) {
@@ -253,7 +399,11 @@
       if (data?.activeBatch) {
         const b = data.activeBatch;
         const isTerminal = b.completedAt !== null && b.lastReason !== "paused";
-        if (isTerminal && typeof b.completedAt === "number" && Date.now() - b.completedAt >= STATUS_BAR_AUTO_DISMISS_MS) {
+        const hasErr =
+          Boolean(b.lastError) &&
+          ((b.failedIds?.length || 0) > 0 || (b.errorCount || 0) > 0 || (b.completedIds?.length || 0) === 0);
+        const maxAgeMs = hasErr ? 600000 : STATUS_BAR_AUTO_DISMISS_MS;
+        if (isTerminal && typeof b.completedAt === "number" && Date.now() - b.completedAt >= maxAgeMs) {
           state.activeBatch = null;
           try {
             chrome.storage.local.remove("activeBatch");
@@ -404,7 +554,33 @@
 
   async function handleDownloadLog() {
     try {
-      const logText = await window.WPhotoAiEngine.getAiDescLog();
+      let logText = (await window.WPhotoAiEngine.getAiDescLog()) || "";
+      const b = state.activeBatch;
+      if (b && (b.lastError || (b.recentErrors && b.recentErrors.length > 0) || Object.keys(b.failureReasons || {}).length > 0)) {
+        const summaryLines = [
+          "--- Batch Summary ---",
+          `Model: ${b.options?.model || "cloud"} | Lang: ${b.options?.lang || "en"} | Overwrite: ${Boolean(b.options?.overwrite)}`,
+          `Total: ${b.photoIds?.length || 0} | Done: ${b.completedIds?.length || 0} | Skipped: ${b.skippedIds?.length || 0} | Failed: ${b.failedIds?.length || 0} | Errors: ${b.errorCount || 0}`,
+          b.lastError ? `Last error: ${b.lastError}` : ""
+        ];
+        if (Array.isArray(b.recentErrors) && b.recentErrors.length > 0) {
+          summaryLines.push("Recent errors:");
+          for (const entry of b.recentErrors) {
+            summaryLines.push(`  - Photo ${entry.photoNum}: ${entry.code} (${entry.detail})`);
+          }
+        }
+        const failureEntries = Object.entries(b.failureReasons || {});
+        if (failureEntries.length > 0) {
+          summaryLines.push("Failure reasons:");
+          for (const [pid, reason] of failureEntries) {
+            summaryLines.push(`  - ${pid}: ${reason}`);
+          }
+        }
+        const summaryText = summaryLines.filter(Boolean).join("\n");
+        if (!logText.includes("--- Batch Summary ---")) {
+          logText = logText ? `${logText}\n${summaryText}\n` : `${summaryText}\n`;
+        }
+      }
       const url = URL.createObjectURL(new Blob([logText], { type: "text/plain;charset=utf-8" }));
       const a = document.createElement("a");
       a.href = url;
@@ -812,46 +988,85 @@
     applyThemeAttr(bar);
     bar.innerHTML = "";
 
-    const t = getUiStrings(state.lang || batch.options?.lang || "en");
+    const uiLang = state.lang || batch.options?.lang || "en";
+    const t = getUiStrings(uiLang);
     const total = batch.photoIds?.length || 0;
     const done = batch.completedIds?.length || 0;
     const skipped = batch.skippedIds?.length || 0;
     const failed = batch.failedIds?.length || 0;
+    const errorCount = typeof batch.errorCount === "number" ? batch.errorCount : 0;
     const processed = window.WPhotoBatchRunner.getProcessedCount(batch);
     const isRunning = batch.completedAt === null && batch.lastReason === null;
     const isPaused = batch.lastReason === "paused";
     const isCancelled = batch.lastReason === "cancelled";
 
-    const hasFinishError = !isRunning && !isPaused && !isCancelled && (failed > 0 || done === 0) && Boolean(batch.lastError);
+    const hasFinishError =
+      !isRunning && !isPaused && !isCancelled && (failed > 0 || errorCount > 0 || done === 0) && Boolean(batch.lastError);
     const msg = isRunning
-      ? t.statusRunning(Math.min(processed + 1, total), total, done, skipped)
+      ? t.statusRunning(Math.min(processed + 1, total), total, done, skipped) +
+        (failed > 0 ? t.statusFailedSuffix(failed) : "")
       : isPaused
       ? t.statusPaused(processed, total, done, skipped)
       : isCancelled
       ? t.statusCancelled(done, skipped)
-      : t.statusFinished(done, skipped, failed) + (hasFinishError ? ` — ${batch.lastError}` : "");
-    bar.appendChild(el("span", "", msg));
+      : t.statusFinished(done, skipped, failed) +
+        (hasFinishError ? ` — ${formatBatchError(batch.lastError, uiLang)}` : "");
+    bar.appendChild(el("span", "wphoto-status-main", msg));
 
     if (isRunning) {
-      bar.appendChild(createActionBtn(t.pauseBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.pauseBatch()));
-      bar.appendChild(createActionBtn(t.cancelBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.cancelBatch()));
+      const activity = window.WPhotoBatchRunner.getLiveActivity?.() || batch.currentStep;
+      const stepText = formatLiveStep(activity, uiLang);
+      if (stepText) bar.appendChild(el("div", "wphoto-status-step", stepText));
+    }
+
+    if ((isRunning || isPaused) && batch.lastError) {
+      bar.appendChild(
+        el(
+          "div",
+          "wphoto-status-error",
+          t.lastErrorPrefix(errorCount || 1) + formatBatchError(batch.lastError, uiLang)
+        )
+      );
+    } else if (hasFinishError && errorCount > 1) {
+      const distinct = [];
+      for (const entry of batch.recentErrors || []) {
+        const label = formatBatchError(entry.detail || entry.code, uiLang);
+        if (label && !distinct.includes(label)) distinct.push(label);
+      }
+      const extra = distinct.length > 1 ? ` ${distinct.slice(-2).join(" | ")}` : "";
+      bar.appendChild(el("div", "wphoto-status-error", t.errorsSummary(errorCount) + extra));
+    }
+
+    const actions = el("div", "wphoto-status-actions");
+    const showDownloadLog = Boolean(hasFinishError || batch.lastError || batch.options?.verbose);
+    if (isRunning) {
+      actions.appendChild(createActionBtn(t.pauseBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.pauseBatch()));
+      actions.appendChild(createActionBtn(t.cancelBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.cancelBatch()));
     } else if (isPaused) {
-      bar.appendChild(createActionBtn(t.resumeBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.resumeBatch()));
-      bar.appendChild(createActionBtn(t.cancelBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.clearActiveBatch()));
+      actions.appendChild(createActionBtn(t.resumeBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.resumeBatch()));
+      if (showDownloadLog) {
+        actions.appendChild(createActionBtn(t.downloadLog, "wphoto-text-btn", handleDownloadLog));
+      }
+      actions.appendChild(createActionBtn(t.cancelBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.clearActiveBatch()));
     } else {
       if (state.menuOpen) closeMenu();
-      bar.appendChild(createActionBtn(t.dismissBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.clearActiveBatch()));
-      const ageMs = typeof batch.completedAt === "number" ? Math.max(0, Date.now() - batch.completedAt) : 0;
-      const dismissMs = hasFinishError ? 8000 : STATUS_BAR_AUTO_DISMISS_MS;
-      statusAutoDismissTimer = setTimeout(() => {
-        statusAutoDismissTimer = null;
-        if (state.activeBatch && state.activeBatch.completedAt !== null && state.activeBatch.lastReason !== "paused") {
-          state.activeBatch = null;
-          window.WPhotoBatchRunner.clearActiveBatch();
-          renderStatusBar();
-        }
-      }, Math.max(500, dismissMs - ageMs));
+      if (showDownloadLog) {
+        actions.appendChild(createActionBtn(t.downloadLog, "wphoto-text-btn", handleDownloadLog));
+      }
+      actions.appendChild(createActionBtn(t.dismissBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.clearActiveBatch()));
+      if (!hasFinishError) {
+        const ageMs = typeof batch.completedAt === "number" ? Math.max(0, Date.now() - batch.completedAt) : 0;
+        statusAutoDismissTimer = setTimeout(() => {
+          statusAutoDismissTimer = null;
+          if (state.activeBatch && state.activeBatch.completedAt !== null && state.activeBatch.lastReason !== "paused") {
+            state.activeBatch = null;
+            window.WPhotoBatchRunner.clearActiveBatch();
+            renderStatusBar();
+          }
+        }, Math.max(500, STATUS_BAR_AUTO_DISMISS_MS - ageMs));
+      }
     }
+    bar.appendChild(actions);
   }
 
   function isElementVisible(node) {
@@ -1152,6 +1367,8 @@
   window.WPhotoUi = {
     state,
     getUiStrings,
+    formatBatchError,
+    formatLiveStep,
     maskApiKey,
     detectGooglePhotosTheme,
     findSelectionActionContainer,
