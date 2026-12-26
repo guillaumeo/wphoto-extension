@@ -217,8 +217,59 @@ function nanoBridgeMain(config) {
   if (window.__wphotoNanoBridgeInstalled) return;
   window.__wphotoNanoBridgeInstalled = true;
 
-  const LM = globalThis.LanguageModel;
-  const expected = { expectedInputs: [{ type: "image" }] };
+  const optCandidates = [
+    {
+      expectedInputs: [{ type: "text", languages: ["en"] }, { type: "image" }],
+      expectedOutputs: [{ type: "text", languages: ["en"] }]
+    },
+    { expectedInputs: [{ type: "image" }] }
+  ];
+  let workingOpts = null;
+
+  const getLM = () => globalThis.LanguageModel || globalThis.ai?.languageModel;
+  const normalizeStatus = (raw) => {
+    if (raw === "readily" || raw === "available") return "available";
+    if (raw === "after-download" || raw === "downloadable") return "downloadable";
+    if (raw === "downloading") return "downloading";
+    return "unavailable";
+  };
+
+  const probeLM = async (lm) => {
+    if (!lm) return { status: "no_api", reason: "no_api" };
+    let lastError = "";
+    for (const opts of optCandidates) {
+      try {
+        const raw =
+          typeof lm.availability === "function"
+            ? await lm.availability(opts)
+            : typeof lm.capabilities === "function"
+            ? (await lm.capabilities(opts))?.available
+            : "unavailable";
+        const status = normalizeStatus(raw);
+        if (status !== "unavailable") {
+          workingOpts = opts;
+          return { status, reason: "" };
+        }
+      } catch (e) {
+        lastError = String(e?.message ?? e);
+      }
+    }
+    try {
+      const textRaw =
+        typeof lm.availability === "function"
+          ? await lm.availability()
+          : typeof lm.capabilities === "function"
+          ? (await lm.capabilities())?.available
+          : "unavailable";
+      if (normalizeStatus(textRaw) !== "unavailable") {
+        return { status: "unavailable", reason: "no_multimodal", ...(lastError ? { error: lastError } : {}) };
+      }
+    } catch (e) {
+      if (!lastError) lastError = String(e?.message ?? e);
+    }
+    return { status: "unavailable", reason: "unavailable", ...(lastError ? { error: lastError } : {}) };
+  };
+
   const canvas = document.createElement("canvas");
   canvas.width = 64;
   canvas.height = 64;
@@ -277,18 +328,15 @@ function nanoBridgeMain(config) {
     const data = event.data;
     if (!data || data.ns !== "wphotoNano" || typeof data.id !== "string") return;
 
+    const lm = getLM();
     if (data.op === "probe") {
-      if (!LM) return reply(data.id, { status: "no_api" });
-      try {
-        reply(data.id, { status: await LM.availability(expected) });
-      } catch (e) {
-        reply(data.id, { status: "unavailable", error: String(e?.message ?? e) });
-      }
+      reply(data.id, await probeLM(lm));
     } else if (data.op === "download") {
-      if (!LM) return reply(data.id, { status: "no_api" });
+      if (!lm) return reply(data.id, { status: "no_api", reason: "no_api" });
       try {
-        const session = await LM.create({
-          ...expected,
+        const opts = workingOpts || optCandidates[1];
+        const session = await lm.create({
+          ...opts,
           monitor(m) {
             m.addEventListener("downloadprogress", (ev) => {
               if (typeof ev.loaded === "number") {
@@ -300,10 +348,10 @@ function nanoBridgeMain(config) {
         session.destroy();
         reply(data.id, { status: "available" });
       } catch (e) {
-        reply(data.id, { status: "unavailable", error: String(e?.message ?? e) });
+        reply(data.id, { status: "unavailable", reason: "download_failed", error: String(e?.message ?? e) });
       }
     } else if (data.op === "generate") {
-      if (!LM) return reply(data.id, { error: "no_api" });
+      if (!lm) return reply(data.id, { error: "no_api" });
       if (!data.imgSrc || !data.instruction) return reply(data.id, { error: "bad_request" });
 
       const t0 = performance.now();
@@ -313,7 +361,7 @@ function nanoBridgeMain(config) {
       let session = null;
       let timeoutId = null;
       try {
-        session = await LM.create(expected);
+        session = await lm.create(workingOpts || optCandidates[1]);
         const promptText = `${data.rules ?? ""} ${data.instruction}`.trim();
         const text = await Promise.race([
           session.prompt([
@@ -342,6 +390,87 @@ function nanoBridgeMain(config) {
       }
     }
   });
+}
+
+const NANO_OPT_CANDIDATES = [
+  {
+    expectedInputs: [{ type: "text", languages: ["en"] }, { type: "image" }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }]
+  },
+  { expectedInputs: [{ type: "image" }] }
+];
+let swWorkingNanoOpts = null;
+
+function getSwLanguageModel() {
+  return globalThis.LanguageModel || globalThis.ai?.languageModel || null;
+}
+
+function normalizeNanoStatus(raw) {
+  if (raw === "readily" || raw === "available") return "available";
+  if (raw === "after-download" || raw === "downloadable") return "downloadable";
+  if (raw === "downloading") return "downloading";
+  return "unavailable";
+}
+
+async function probeSwLanguageModel() {
+  const lm = getSwLanguageModel();
+  if (!lm) return { status: "no_api", reason: "no_api" };
+  let lastError = "";
+  for (const opts of NANO_OPT_CANDIDATES) {
+    try {
+      const raw =
+        typeof lm.availability === "function"
+          ? await lm.availability(opts)
+          : typeof lm.capabilities === "function"
+          ? (await lm.capabilities(opts))?.available
+          : "unavailable";
+      const status = normalizeNanoStatus(raw);
+      if (status !== "unavailable") {
+        swWorkingNanoOpts = opts;
+        return { status, reason: "" };
+      }
+    } catch (e) {
+      lastError = String(e?.message ?? e);
+    }
+  }
+  try {
+    const textRaw =
+      typeof lm.availability === "function"
+        ? await lm.availability()
+        : typeof lm.capabilities === "function"
+        ? (await lm.capabilities())?.available
+        : "unavailable";
+    if (normalizeNanoStatus(textRaw) !== "unavailable") {
+      return { status: "unavailable", reason: "no_multimodal", ...(lastError ? { error: lastError } : {}) };
+    }
+  } catch (e) {
+    if (!lastError) lastError = String(e?.message ?? e);
+  }
+  return { status: "unavailable", reason: "unavailable", ...(lastError ? { error: lastError } : {}) };
+}
+
+function decodeBase64ToBlob(base64) {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: "image/jpeg" });
+}
+
+async function loadSwImageBitmap(imgBase64, imgSrc) {
+  if (imgBase64 && typeof imgBase64 === "string" && typeof createImageBitmap === "function") {
+    try {
+      return { bitmap: await createImageBitmap(decodeBase64ToBlob(imgBase64)) };
+    } catch (e) {}
+  }
+  if (imgSrc && typeof fetch === "function" && typeof createImageBitmap === "function") {
+    try {
+      const resp = await fetch(imgSrc, { credentials: "include" });
+      if (resp.ok) {
+        return { bitmap: await createImageBitmap(await resp.blob()) };
+      }
+    } catch (e) {}
+  }
+  return { error: "image_unavailable" };
 }
 
 function normalizeDispatchError(tabId, err, fallback) {
@@ -501,6 +630,76 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: false, error: e.message || "nano_inject_failed" });
         }
         return;
+
+      case "BATCH_NANO_SW_PROBE":
+        try {
+          sendResponse({ ok: true, ...(await probeSwLanguageModel()) });
+        } catch (e) {
+          sendResponse({ ok: false, status: "unavailable", reason: "unavailable", error: String(e?.message ?? e) });
+        }
+        return;
+
+      case "BATCH_NANO_SW_DOWNLOAD": {
+        const lm = getSwLanguageModel();
+        if (!lm) {
+          sendResponse({ ok: true, status: "no_api", reason: "no_api" });
+          return;
+        }
+        try {
+          const opts = swWorkingNanoOpts || NANO_OPT_CANDIDATES[1];
+          const session = await lm.create(opts);
+          try { session?.destroy?.(); } catch (e) {}
+          sendResponse({ ok: true, status: "available" });
+        } catch (e) {
+          sendResponse({ ok: true, status: "unavailable", reason: "download_failed", error: String(e?.message ?? e) });
+        }
+        return;
+      }
+
+      case "BATCH_NANO_SW_GENERATE": {
+        const lm = getSwLanguageModel();
+        if (!lm) {
+          sendResponse({ ok: false, error: "no_api" });
+          return;
+        }
+        if (!message.instruction || (!message.imgBase64 && !message.imgSrc)) {
+          sendResponse({ ok: false, error: "bad_request" });
+          return;
+        }
+        const loaded = await loadSwImageBitmap(message.imgBase64, message.imgSrc);
+        if ("error" in loaded) {
+          sendResponse({ ok: false, error: loaded.error });
+          return;
+        }
+        let session = null;
+        let timeoutId = null;
+        try {
+          session = await lm.create(swWorkingNanoOpts || NANO_OPT_CANDIDATES[1]);
+          const promptText = `${message.rules ?? ""} ${message.instruction}`.trim();
+          const text = await Promise.race([
+            session.prompt([
+              {
+                role: "user",
+                content: [
+                  { type: "image", value: loaded.bitmap },
+                  { type: "text", value: promptText }
+                ]
+              }
+            ]),
+            new Promise((_, rej) => {
+              timeoutId = setTimeout(() => rej(new Error("generate_timeout")), 35000);
+            })
+          ]);
+          sendResponse({ ok: true, text });
+        } catch (e) {
+          sendResponse({ ok: false, error: "generate_failed: " + String(e?.message ?? e) });
+        } finally {
+          clearTimeout(timeoutId);
+          try { session?.destroy?.(); } catch (e) {}
+          try { loaded.bitmap?.close?.(); } catch (e) {}
+        }
+        return;
+      }
 
       default:
         sendResponse({ ok: false, error: "unknown_message_type" });

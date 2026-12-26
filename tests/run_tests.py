@@ -2252,6 +2252,122 @@ def main():
         """
         assert "AI_06_OK" in run_jsc(js)
 
+    def ai_07():
+        js = f"""
+        globalThis.window = globalThis;
+        globalThis.performance = {{ now: () => Date.now() }};
+        globalThis.setTimeout = (fn) => {{ Promise.resolve().then(fn); return 1; }};
+        globalThis.clearTimeout = () => {{}};
+        globalThis.location = {{ origin: "https://photos.google.com", pathname: "/photo/NANO_3TIER" }};
+
+        let msgListeners = [];
+        globalThis.addEventListener = (ev, fn) => {{ if (ev === "message") msgListeners.push(fn); }};
+        globalThis.removeEventListener = (ev, fn) => {{ msgListeners = msgListeners.filter((f) => f !== fn); }};
+        globalThis.postMessage = (data) => {{
+          if (!data || data.ns !== "wphotoNano") return;
+          Promise.resolve().then(() => {{
+            const reply = {{ ns: "wphotoNanoReply", id: data.id, status: "no_api", reason: "no_api" }};
+            for (const fn of [...msgListeners]) fn({{ source: globalThis.window, data: reply }});
+          }});
+        }};
+
+        let injectResp = {{ ok: true }};
+        let swProbeResp = {{ ok: true, status: "no_api", reason: "no_api" }};
+        let swGenResp = {{ ok: true, text: "A photo of Kyoto bamboo grove." }};
+        let lastSwGenMsg = null;
+
+        globalThis.chrome = {{
+          runtime: {{
+            id: "ext_test_id",
+            sendMessage: (msg, cb) => {{
+              if (msg.type === "BATCH_NANO_INJECT") return cb && cb(injectResp);
+              if (msg.type === "BATCH_NANO_SW_PROBE") return cb && cb(swProbeResp);
+              if (msg.type === "BATCH_NANO_SW_GENERATE") {{ lastSwGenMsg = msg; return cb && cb(swGenResp); }}
+              cb && cb({{ ok: true }});
+            }}
+          }},
+          storage: {{ local: {{ get: async () => ({{}}), set: async () => {{}} }} }}
+        }};
+
+        globalThis.createImageBitmap = async () => ({{ width: 100, height: 100, close() {{}} }});
+        globalThis.fetch = async () => ({{ ok: true, blob: async () => ({{}}) }});
+        globalThis.document = {{
+          createElement: (tag) => (tag === "canvas" ? {{ width: 0, height: 0, getContext: () => ({{ drawImage: () => {{}} }}), toDataURL: () => "data:image/jpeg;base64,SWB64" }} : {{}}),
+          querySelector: () => null,
+          querySelectorAll: (s) => (s === "img" ? [{{ src: "https://lh3.googleusercontent.com/n3", naturalWidth: 800, naturalHeight: 600, offsetParent: {{}} }}] : [])
+        }};
+
+        load({prompts_file});
+        load({dom_file});
+        load({ai_file});
+
+        let savedText = null;
+        window.WPhotoDomCaption.ensureInfoPanelOpen = async () => ({{ ok: true }});
+        window.WPhotoDomCaption.findVisibleDescriptionTextarea = () => ({{ value: "" }});
+        window.WPhotoDomCaption.extractMetadataWithStabilization = async () => ({{ people: [], untaggedCount: 0, location: null, year: null }});
+        window.WPhotoDomCaption.runCaption = async ({{ text }}) => {{
+          savedText = text;
+          return {{ success: true, timing: {{ textareaVisibleMs: 1, focusToInsertMs: 1, blurToSettleMs: 1, retried: false }} }};
+        }};
+
+        (async () => {{
+          // 1. Direct content-script LanguageModel: first candidate (expectedOutputs) throws -> falls back to image-only opts
+          let destroyed = false;
+          globalThis.LanguageModel = {{
+            async availability(opts) {{
+              if (opts && opts.expectedOutputs) throw new Error("expectedOutputs unsupported");
+              return opts && opts.expectedInputs ? "available" : "available";
+            }},
+            async create(opts) {{
+              if (opts && opts.expectedOutputs) throw new Error("should use fallback opts");
+              return {{
+                async prompt() {{ return "A photo of a misty harbor at dawn."; }},
+                destroy() {{ destroyed = true; }}
+              }};
+            }}
+          }};
+          const pDirect = await window.WPhotoAiEngine.probeNanoAvailability();
+          if (pDirect !== "available" || window.WPhotoAiEngine.getLastNanoReason() !== "") {{
+            throw new Error("Expected direct fallback opts to succeed, got: " + pDirect + " / " + window.WPhotoAiEngine.getLastNanoReason());
+          }}
+          const rDirect = await window.WPhotoAiEngine.runAiDescription({{ photoId: "NANO_3TIER", model: "local", lang: "en" }});
+          if (!rDirect.success || !rDirect.timing.usedAi || !destroyed || savedText !== "A misty harbor at dawn.") {{
+            throw new Error("Direct Nano generate failed: " + JSON.stringify({{ rDirect, destroyed, savedText }}));
+          }}
+
+          // 2. Multimodal unavailable while text-only available -> no_multimodal reason
+          globalThis.LanguageModel = {{
+            async availability(opts) {{
+              return opts && opts.expectedInputs ? "unavailable" : "available";
+            }}
+          }};
+          const pNoMm = await window.WPhotoAiEngine.probeNanoAvailability();
+          if (pNoMm !== "unavailable" || window.WPhotoAiEngine.getLastNanoReason() !== "no_multimodal") {{
+            throw new Error("Expected no_multimodal reason, got: " + pNoMm + " / " + window.WPhotoAiEngine.getLastNanoReason());
+          }}
+
+          // 3. Background SW fallback when direct & MAIN world have no_api
+          delete globalThis.LanguageModel;
+          swProbeResp = {{ ok: true, status: "available", reason: "" }};
+          const rSw = await window.WPhotoAiEngine.runAiDescription({{ photoId: "NANO_3TIER", model: "local", lang: "en" }});
+          if (!rSw.success || !rSw.timing.usedAi || savedText !== "Kyoto bamboo grove." || !lastSwGenMsg || lastSwGenMsg.imgBase64 !== "SWB64") {{
+            throw new Error("SW Nano fallback failed: " + JSON.stringify({{ rSw, savedText, lastSwGenMsg }}));
+          }}
+
+          // 4. Context invalidated from BATCH_NANO_INJECT -> context_invalidated reason
+          injectResp = {{ ok: false, error: "Extension context invalidated." }};
+          window.WPhotoAiEngine.clearAiDescLog();
+          globalThis.location.origin = "https://photos.google.com/retry";
+          const pCtx = await window.WPhotoAiEngine.probeNanoAvailability();
+          if (pCtx !== "unavailable" || window.WPhotoAiEngine.getLastNanoReason() !== "context_invalidated") {{
+            throw new Error("Expected context_invalidated reason, got: " + pCtx + " / " + window.WPhotoAiEngine.getLastNanoReason());
+          }}
+
+          print("AI_07_OK");
+        }})();
+        """
+        assert "AI_07_OK" in run_jsc(js)
+
     runner.run_test(
         "AI-05",
         "Info panel failure propagation, unowned/video fast-fail, pre-hydration break, missing key & listener cleanup",
@@ -2261,6 +2377,11 @@ def main():
         "AI-06",
         "Cloud 400 thinkingConfig fallback vs bad key, batch abort, Local Nano success/timeout & log clear race",
         ai_06,
+    )
+    runner.run_test(
+        "AI-07",
+        "Local Nano 3-tier backend (direct, MAIN, SW), multimodal fallback opts & diagnostic reason reporting",
+        ai_07,
     )
 
     # -------------------------------------------------------------------------
@@ -2721,12 +2842,14 @@ def main():
         const storageData = {{}};
         const elementsById = {{}};
         function makeEl(tag) {{
+          let _innerHTML = "";
           return {{
             tagName: tag.toUpperCase(),
             id: "",
             className: "",
             textContent: "",
-            innerHTML: "",
+            get innerHTML() {{ return _innerHTML; }},
+            set innerHTML(v) {{ _innerHTML = v; if (v === "") this.children = []; }},
             type: "",
             value: "",
             checked: false,
@@ -3078,6 +3201,226 @@ def main():
         """
         assert "RUN_02_OK" in run_jsc(js)
 
+    def ui_03():
+        js = f"""
+        globalThis.window = globalThis;
+        globalThis.performance = {{ now: () => Date.now() }};
+        globalThis.setTimeout = () => 1;
+        globalThis.clearTimeout = () => {{}};
+        globalThis.setInterval = () => 1;
+        globalThis.clearInterval = () => {{}};
+        globalThis.innerWidth = 1280;
+        globalThis.innerHeight = 800;
+        globalThis.addEventListener = () => {{}};
+        globalThis.MutationObserver = class {{ observe() {{}} }};
+        globalThis.getComputedStyle = () => ({{ backgroundColor: "rgb(255, 255, 255)", overflowY: "visible" }});
+        globalThis.location = {{ pathname: "/album/A1", href: "https://photos.google.com/album/A1" }};
+
+        const storageData = {{ aiDescriptionVerboseLog: "HUGE_LOG" }};
+        const elementsById = {{}};
+        let selectionChangeCb = null;
+        let storageSetImpl = null;
+        let storageRemoveImpl = null;
+        const removedKeys = [];
+
+        function makeEl(tag) {{
+          let _innerHTML = "";
+          return {{
+            tagName: tag.toUpperCase(),
+            id: "",
+            className: "",
+            textContent: "",
+            get innerHTML() {{ return _innerHTML; }},
+            set innerHTML(v) {{ _innerHTML = v; if (v === "") this.children = []; }},
+            type: "",
+            value: "",
+            checked: false,
+            disabled: false,
+            style: {{}},
+            attrs: {{}},
+            children: [],
+            listeners: {{}},
+            parentElement: null,
+            offsetParent: {{}},
+            firstChild: null,
+            previousElementSibling: null,
+            nextElementSibling: null,
+            setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+            getAttribute(k) {{ return k in this.attrs ? this.attrs[k] : null; }},
+            removeAttribute(k) {{ delete this.attrs[k]; }},
+            contains(t) {{ return this === t || this.children.some((c) => c.contains(t)); }},
+            appendChild(c) {{ c.parentElement = this; this.children.push(c); this.firstChild = this.children[0]; if (c.id) elementsById[c.id] = c; return c; }},
+            insertBefore(c) {{ return this.appendChild(c); }},
+            remove() {{ if (this.id) delete elementsById[this.id]; this.parentElement = null; }},
+            addEventListener(ev, fn) {{ this.listeners[ev] = fn; }},
+            click() {{ if (this.listeners.click) this.listeners.click({{ stopPropagation: () => {{}} }}); }},
+            getBoundingClientRect() {{ return {{ left: 900, top: 20, right: 1000, bottom: 56, width: 100, height: 36 }}; }},
+            querySelector: () => null,
+            querySelectorAll(sel) {{
+              const out = [];
+              const walk = (n) => {{
+                for (const c of n.children || []) {{
+                  if (sel === "button" && c.tagName === "BUTTON") out.push(c);
+                  walk(c);
+                }}
+              }};
+              walk(this);
+              return out;
+            }}
+          }};
+        }}
+
+        const bodyEl = makeEl("body");
+        globalThis.chrome = {{
+          runtime: {{
+            id: "ext_ok",
+            lastError: null,
+            onMessage: {{ addListener: () => {{}} }},
+            sendMessage: (m, cb) => cb && cb({{ ok: true }})
+          }},
+          storage: {{
+            local: {{
+              get: async (keys) => {{
+                if (typeof keys === "string") return {{ [keys]: storageData[keys] }};
+                const out = {{}};
+                for (const k of keys || []) out[k] = storageData[k];
+                return out;
+              }},
+              set(obj, cb) {{
+                return storageSetImpl ? storageSetImpl(obj, cb) : (Object.assign(storageData, obj), Promise.resolve());
+              }},
+              remove(k, cb) {{
+                removedKeys.push(k);
+                return storageRemoveImpl ? storageRemoveImpl(k, cb) : (delete storageData[k], Promise.resolve());
+              }}
+            }},
+            onChanged: {{ addListener: () => {{}} }}
+          }}
+        }};
+        globalThis.document = {{
+          readyState: "complete",
+          documentElement: null,
+          body: bodyEl,
+          createElement: (t) => makeEl(t),
+          getElementById: (id) => elementsById[id] || null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          addEventListener: () => {{}}
+        }};
+
+        load({prompts_file});
+        load({sel_file});
+        load({dom_file});
+        load({ai_file});
+        load({runner_file});
+        const origOnChange = window.WPhotoSelection.onChange;
+        window.WPhotoSelection.onChange = (cb) => {{ selectionChangeCb = cb; return origOnChange(cb); }};
+        load({ui_file});
+
+        const getKeyInput = () => elementsById["wphoto-menu-card"].children.flatMap((c) => c.children || []).find((n) => n.tagName === "INPUT");
+        const getKeyStatus = () => elementsById["wphoto-menu-card"].children.find((c) => c.className === "wphoto-key-status");
+        const getLocalNote = () => elementsById["wphoto-menu-card"].children.find((c) => c.className === "wphoto-note");
+
+        (async () => {{
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+
+          // Open menu and switch to API key view
+          elementsById["wphoto-trigger-btn"].click();
+          elementsById["wphoto-menu-card"].querySelectorAll("button").find((b) => b.textContent === "API Key").click();
+
+          // 1. Extension context invalidated preserves pasted draft & shows refresh hint
+          storageSetImpl = () => Promise.reject(new Error("Extension context invalidated."));
+          await window.WPhotoUi.saveGeminiApiKey("AIzaSyPastedDraft1234");
+          if (!getKeyStatus().textContent.includes("Refresh Google Photos") || getKeyInput().value !== "AIzaSyPastedDraft1234" || window.WPhotoUi.state.apiKeyDraft !== "AIzaSyPastedDraft1234") {{
+            throw new Error("Context invalidated handling failed: " + JSON.stringify({{ status: getKeyStatus().textContent, val: getKeyInput().value, draft: window.WPhotoUi.state.apiKeyDraft }}));
+          }}
+
+          // 2. QUOTA_BYTES error clears aiDescriptionVerboseLog and succeeds on retry
+          let setCalls = 0;
+          removedKeys.length = 0;
+          storageSetImpl = (obj) => {{
+            setCalls++;
+            if (setCalls === 1) return Promise.reject(new Error("QUOTA_BYTES quota exceeded"));
+            Object.assign(storageData, obj);
+            return Promise.resolve();
+          }};
+          await window.WPhotoUi.saveGeminiApiKey("\\u200B AIzaSyQuotaOk9999 \\uFEFF");
+          if (setCalls !== 2 || !removedKeys.includes("aiDescriptionVerboseLog") || storageData.geminiApiKey !== "AIzaSyQuotaOk9999" || getKeyStatus().textContent !== "Key saved") {{
+            throw new Error("Quota auto-recovery failed: " + JSON.stringify({{ setCalls, removedKeys, key: storageData.geminiApiKey, status: getKeyStatus().textContent }}));
+          }}
+
+          // 3. Generic storage failure includes error message and preserves draft
+          storageSetImpl = () => Promise.reject(new Error("disk_readonly"));
+          await window.WPhotoUi.saveGeminiApiKey("AIzaSyKeepDraft");
+          if (!getKeyStatus().textContent.includes("Failed to save key") || !getKeyStatus().textContent.includes("disk_readonly") || getKeyInput().value !== "AIzaSyKeepDraft") {{
+            throw new Error("Generic failure handling failed: " + JSON.stringify({{ status: getKeyStatus().textContent, val: getKeyInput().value }}));
+          }}
+
+          // 4. Callback-only storage.local.set with and without chrome.runtime.lastError
+          storageSetImpl = (obj, cb) => {{
+            globalThis.chrome.runtime.lastError = null;
+            Object.assign(storageData, obj);
+            cb();
+          }};
+          await window.WPhotoUi.saveGeminiApiKey("AIzaSyCbOk");
+          if (storageData.geminiApiKey !== "AIzaSyCbOk" || getKeyStatus().textContent !== "Key saved") {{
+            throw new Error("Callback-only set success failed");
+          }}
+          storageSetImpl = (obj, cb) => {{
+            globalThis.chrome.runtime.lastError = {{ message: "cb_boom" }};
+            cb();
+            globalThis.chrome.runtime.lastError = null;
+          }};
+          await window.WPhotoUi.saveGeminiApiKey("AIzaSyCbErr");
+          if (!getKeyStatus().textContent.includes("cb_boom") || getKeyInput().value !== "AIzaSyCbErr") {{
+            throw new Error("Callback-only set error failed: " + getKeyStatus().textContent);
+          }}
+
+          // 5. WPhotoSelection.onChange while in apikey view must NOT wipe unsaved input value
+          const inp = getKeyInput();
+          inp.value = "UNSAVED_USER_TYPING";
+          inp.listeners.input();
+          selectionChangeCb();
+          if (getKeyInput().value !== "UNSAVED_USER_TYPING") {{
+            throw new Error("selection onChange wiped apikey input draft");
+          }}
+
+          // 6. Local mode shows checking state while probing, then specific reason text
+          let resolveProbe;
+          let probeReason = "";
+          window.WPhotoAiEngine.probeNanoAvailability = () => new Promise((r) => {{ resolveProbe = r; }});
+          window.WPhotoAiEngine.getLastNanoReason = () => probeReason;
+          elementsById["wphoto-menu-card"].querySelectorAll("button").find((b) => b.textContent === "Back").click();
+          elementsById["wphoto-menu-card"].querySelectorAll("button").find((b) => b.textContent === "Local").click();
+          if (!getLocalNote().textContent.includes("Checking local AI model")) {{
+            throw new Error("Expected checking state while probing, got: " + getLocalNote().textContent);
+          }}
+          probeReason = "no_multimodal";
+          resolveProbe("unavailable");
+          await Promise.resolve();
+          await Promise.resolve();
+          if (!getLocalNote().textContent.includes("prompt-api-for-gemini-nano-multimodal-input") || !getLocalNote().textContent.includes("image input is disabled")) {{
+            throw new Error("Expected no_multimodal guidance, got: " + getLocalNote().textContent);
+          }}
+          probeReason = "no_api";
+          window.WPhotoUi.state.nanoReason = "no_api";
+          window.WPhotoUi.renderMenu();
+          if (!getLocalNote().textContent.includes("LanguageModel")) {{
+            throw new Error("Expected no_api guidance, got: " + getLocalNote().textContent);
+          }}
+          window.WPhotoUi.state.nanoReason = "context_invalidated";
+          window.WPhotoUi.renderMenu();
+          if (!getLocalNote().textContent.includes("Refresh Google Photos")) {{
+            throw new Error("Expected context_invalidated guidance, got: " + getLocalNote().textContent);
+          }}
+
+          print("UI_03_OK");
+        }})();
+        """
+        assert "UI_03_OK" in run_jsc(js)
+
     runner.run_test(
         "UI-01",
         "Single menu renders EN/FR/ES, Cloud/Local, Overwrite No/Yes, API Key-only settings, and zero icons",
@@ -3087,6 +3430,11 @@ def main():
         "UI-02",
         "Selection bar mounting, pinned fallback, missing-key redirect, album RPC error recovery & status bar states",
         ui_02,
+    )
+    runner.run_test(
+        "UI-03",
+        "API key save error handling, quota recovery, draft preservation, callback storage & Local checking/reason UI",
+        ui_03,
     )
     runner.run_test(
         "RUN-01",
@@ -3412,6 +3760,79 @@ def main():
         """
         assert "BG_02_OK" in run_jsc(js)
 
+    def bg_03():
+        js = f"""
+        globalThis.setTimeout = (fn) => {{ Promise.resolve().then(fn); return 1; }};
+        globalThis.clearTimeout = () => {{}};
+
+        let onMessageHandler = null;
+        globalThis.chrome = {{
+          runtime: {{
+            lastError: null,
+            onMessage: {{ addListener(fn) {{ onMessageHandler = fn; }} }}
+          }},
+          tabs: {{ sendMessage: () => Promise.resolve() }},
+          scripting: {{ executeScript: async () => [{{}}] }},
+          debugger: {{
+            onEvent: {{ addListener() {{}} }},
+            onDetach: {{ addListener() {{}} }},
+            attach(t, v, cb) {{ cb(); }},
+            detach(t, cb) {{ cb(); }},
+            sendCommand(t, m, p, cb) {{ cb({{}}); }}
+          }}
+        }};
+
+        load({bg_file});
+        const sendMsg = (msg, tabId = 11) => new Promise((r) => onMessageHandler(msg, {{ tab: {{ id: tabId }} }}, r));
+
+        (async () => {{
+          // 1. No LanguageModel -> no_api
+          const rNoApi = await sendMsg({{ type: "BATCH_NANO_SW_PROBE" }});
+          if (!rNoApi.ok || rNoApi.status !== "no_api" || rNoApi.reason !== "no_api") {{
+            throw new Error("Expected no_api probe, got: " + JSON.stringify(rNoApi));
+          }}
+
+          // 2. Text-only LanguageModel -> no_multimodal
+          globalThis.LanguageModel = {{
+            async availability(opts) {{
+              return opts && opts.expectedInputs ? "unavailable" : "available";
+            }}
+          }};
+          const rNoMm = await sendMsg({{ type: "BATCH_NANO_SW_PROBE" }});
+          if (!rNoMm.ok || rNoMm.status !== "unavailable" || rNoMm.reason !== "no_multimodal") {{
+            throw new Error("Expected no_multimodal probe, got: " + JSON.stringify(rNoMm));
+          }}
+
+          // 3. Full SW probe + download + generate with mocked bitmap/blob/atob
+          let destroyed = false;
+          let bmpClosed = false;
+          globalThis.atob = () => "abc";
+          globalThis.Blob = class {{ constructor(parts, opts) {{ this.parts = parts; this.opts = opts; }} }};
+          globalThis.createImageBitmap = async () => ({{ close() {{ bmpClosed = true; }} }});
+          globalThis.LanguageModel = {{
+            async availability(opts) {{
+              if (opts && opts.expectedOutputs) throw new Error("unsupported");
+              return "available";
+            }},
+            async create() {{
+              return {{
+                async prompt() {{ return "Sunlit canal in Venice."; }},
+                destroy() {{ destroyed = true; }}
+              }};
+            }}
+          }};
+          const rProbe = await sendMsg({{ type: "BATCH_NANO_SW_PROBE" }});
+          const rDl = await sendMsg({{ type: "BATCH_NANO_SW_DOWNLOAD" }});
+          const rGen = await sendMsg({{ type: "BATCH_NANO_SW_GENERATE", imgBase64: "YWJj", instruction: "Describe." }});
+          if (!rProbe.ok || rProbe.status !== "available" || !rDl.ok || rDl.status !== "available" || !rGen.ok || rGen.text !== "Sunlit canal in Venice." || !destroyed || !bmpClosed) {{
+            throw new Error("SW Nano lifecycle failed: " + JSON.stringify({{ rProbe, rDl, rGen, destroyed, bmpClosed }}));
+          }}
+
+          print("BG_03_OK");
+        }})();
+        """
+        assert "BG_03_OK" in run_jsc(js)
+
     runner.run_test(
         "BG-01",
         "Background service worker routes CDP attach, click, insertText, save quiescence, and detach events",
@@ -3421,6 +3842,11 @@ def main():
         "BG-02",
         "Background quiescence ceiling, stale XHR pruning, concurrent/dead-session attach, dialog accept & detach cleanup",
         bg_02,
+    )
+    runner.run_test(
+        "BG-03",
+        "Background service worker Local Nano probe (no_api/no_multimodal), download & generate cleanup",
+        bg_03,
     )
 
     elapsed = time.time() - t_start

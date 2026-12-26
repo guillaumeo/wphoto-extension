@@ -21,6 +21,17 @@
   };
   let nanoMsgSeq = 0;
   let nanoInjectedOrigin = null;
+  let activeNanoBackend = "main";
+  let directNanoOpts = null;
+  let lastNanoReason = "";
+  let lastInjectError = "";
+  const NANO_OPT_CANDIDATES = [
+    {
+      expectedInputs: [{ type: "text", languages: ["en"] }, { type: "image" }],
+      expectedOutputs: [{ type: "text", languages: ["en"] }]
+    },
+    { expectedInputs: [{ type: "image" }] }
+  ];
   let logWriteBusy = false;
   let logPendingLines = [];
   let logGeneration = 0;
@@ -275,6 +286,68 @@
     return src.replace(/=(?:w\d+-h\d+|s\d+)[^/]*$/, "=w768-h768");
   }
 
+  async function resizePhotoToBase64(imgSrc, abortController) {
+    if (!imgSrc || typeof document === "undefined") return null;
+    const isAborted = isBatchAbortedNow;
+    let b64 = null;
+    const drawSourceTo768 = (srcObj, sw, sh) => {
+      const w = sw || 768;
+      const h = sh || 768;
+      const scale = Math.min(1, 768 / w, 768 / h);
+      const dw = Math.max(1, Math.round(w * scale));
+      const dh = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = dw;
+      canvas.height = dh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(srcObj, 0, 0, dw, dh);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      return dataUrl && dataUrl.includes(",") ? dataUrl.split(",")[1] : null;
+    };
+
+    try {
+      const img = Array.from(document.querySelectorAll("img")).find(
+        (el) => el.src === imgSrc && el.naturalWidth > 0
+      );
+      if (img) b64 = drawSourceTo768(img, img.naturalWidth, img.naturalHeight);
+    } catch (e) {
+      b64 = null;
+    }
+
+    if (!b64 && typeof fetch === "function" && typeof createImageBitmap === "function") {
+      try {
+        const sizedUrl = toSizedGooglePhotosUrl(imgSrc);
+        const attempts = [
+          [sizedUrl, "omit"],
+          ...(sizedUrl !== imgSrc ? [[imgSrc, "omit"]] : []),
+          [imgSrc, "include"]
+        ];
+        let imgResp = null;
+        for (const [url, credentials] of attempts) {
+          if (isAborted()) break;
+          imgResp = await fetchWithTimeout(
+            url,
+            { credentials, ...(abortController ? { signal: abortController.signal } : {}) },
+            6000
+          ).catch(() => null);
+          if (imgResp?.ok) break;
+        }
+        if (imgResp?.ok) {
+          const bmp = await createImageBitmap(await imgResp.blob());
+          try {
+            b64 = drawSourceTo768(bmp, bmp.width, bmp.height);
+          } finally {
+            try {
+              bmp.close();
+            } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }
+    return b64;
+  }
+
   async function callGeminiCloud({
     apiKey,
     model = DEFAULT_CLOUD_MODEL,
@@ -299,63 +372,7 @@
 
     try {
       if (imgSrc && typeof document !== "undefined") {
-        let b64 = null;
-        const drawSourceTo768 = (srcObj, sw, sh) => {
-          const w = sw || 768;
-          const h = sh || 768;
-          const scale = Math.min(1, 768 / w, 768 / h);
-          const dw = Math.max(1, Math.round(w * scale));
-          const dh = Math.max(1, Math.round(h * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = dw;
-          canvas.height = dh;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return null;
-          ctx.drawImage(srcObj, 0, 0, dw, dh);
-          const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-          return dataUrl && dataUrl.includes(",") ? dataUrl.split(",")[1] : null;
-        };
-
-        try {
-          const img = Array.from(document.querySelectorAll("img")).find(
-            (el) => el.src === imgSrc && el.naturalWidth > 0
-          );
-          if (img) b64 = drawSourceTo768(img, img.naturalWidth, img.naturalHeight);
-        } catch (e) {
-          b64 = null;
-        }
-
-        if (!b64 && typeof fetch === "function" && typeof createImageBitmap === "function") {
-          try {
-            const sizedUrl = toSizedGooglePhotosUrl(imgSrc);
-            const attempts = [
-              [sizedUrl, "omit"],
-              ...(sizedUrl !== imgSrc ? [[imgSrc, "omit"]] : []),
-              [imgSrc, "include"]
-            ];
-            let imgResp = null;
-            for (const [url, credentials] of attempts) {
-              if (isAborted()) break;
-              imgResp = await fetchWithTimeout(
-                url,
-                { credentials, ...(abortController ? { signal: abortController.signal } : {}) },
-                6000
-              ).catch(() => null);
-              if (imgResp?.ok) break;
-            }
-            if (imgResp?.ok) {
-              const bmp = await createImageBitmap(await imgResp.blob());
-              try {
-                b64 = drawSourceTo768(bmp, bmp.width, bmp.height);
-              } finally {
-                try {
-                  bmp.close();
-                } catch (e) {}
-              }
-            }
-          } catch (e) {}
-        }
-
+        const b64 = await resizePhotoToBase64(imgSrc, abortController);
         if (isAborted()) return { error: "batch_aborted" };
         if (b64) parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
       }
@@ -488,15 +505,87 @@
     }
   }
 
+  const getDirectLM = () => globalThis.LanguageModel || globalThis.ai?.languageModel || null;
+  const normalizeNanoStatus = (raw) => {
+    if (raw === "readily" || raw === "available") return "available";
+    if (raw === "after-download" || raw === "downloadable") return "downloadable";
+    if (raw === "downloading") return "downloading";
+    return "unavailable";
+  };
+  const isNanoReadyStatus = (s) => s === "available" || s === "downloadable" || s === "downloading";
+  const pickBetterNanoReason = (a, b) => {
+    const rank = { context_invalidated: 4, no_multimodal: 3, unavailable: 2, no_api: 1, "": 0 };
+    return (rank[b] || 0) > (rank[a] || 0) ? b : a;
+  };
+  const isRuntimeInvalidated = () =>
+    typeof chrome !== "undefined" && chrome.runtime && "id" in chrome.runtime && !chrome.runtime.id;
+
+  async function probeDirectLanguageModel() {
+    const lm = getDirectLM();
+    if (!lm) return { status: "no_api", reason: "no_api" };
+    for (const opts of NANO_OPT_CANDIDATES) {
+      try {
+        const raw =
+          typeof lm.availability === "function"
+            ? await lm.availability(opts)
+            : typeof lm.capabilities === "function"
+            ? (await lm.capabilities(opts))?.available
+            : "unavailable";
+        const status = normalizeNanoStatus(raw);
+        if (isNanoReadyStatus(status)) {
+          directNanoOpts = opts;
+          return { status, reason: "" };
+        }
+      } catch (e) {}
+    }
+    try {
+      const textRaw =
+        typeof lm.availability === "function"
+          ? await lm.availability()
+          : typeof lm.capabilities === "function"
+          ? (await lm.capabilities())?.available
+          : "unavailable";
+      if (isNanoReadyStatus(normalizeNanoStatus(textRaw))) {
+        return { status: "unavailable", reason: "no_multimodal" };
+      }
+    } catch (e) {}
+    return { status: "unavailable", reason: "unavailable" };
+  }
+
+  async function loadDirectImageBitmap(imgSrc) {
+    if (typeof createImageBitmap !== "function") return null;
+    if (typeof fetch === "function") {
+      try {
+        const resp = await fetch(imgSrc, { credentials: "include" });
+        if (resp.ok) return await createImageBitmap(await resp.blob());
+      } catch (e) {}
+    }
+    if (typeof document !== "undefined") {
+      const imgEl = Array.from(document.querySelectorAll("img")).find(
+        (el) => el.src === imgSrc && el.naturalWidth > 0
+      );
+      if (imgEl) {
+        try {
+          return await createImageBitmap(imgEl);
+        } catch (e) {}
+      }
+    }
+    return null;
+  }
+
   async function ensureNanoInjected() {
     if (typeof location !== "undefined" && nanoInjectedOrigin === location.origin) return true;
+    lastInjectError = "";
     try {
       const res = await window.WPhotoDomCaption.sendToBackground({ type: "BATCH_NANO_INJECT" });
       if (res?.ok) {
         if (typeof location !== "undefined") nanoInjectedOrigin = location.origin;
         return true;
       }
-    } catch (e) {}
+      lastInjectError = String(res?.error || "");
+    } catch (e) {
+      lastInjectError = String(e?.message || e || "");
+    }
     return false;
   }
 
@@ -529,13 +618,133 @@
   }
 
   async function probeNanoAvailability() {
-    const status = (await sendNanoMessage({ op: "probe" }, 3000))?.status;
-    return status === "available" || status === "downloadable" || status === "downloading" ? status : "unavailable";
+    if (isRuntimeInvalidated()) {
+      lastNanoReason = "context_invalidated";
+      return "unavailable";
+    }
+    let bestReason = "";
+
+    const directRes = await probeDirectLanguageModel();
+    if (isNanoReadyStatus(directRes.status)) {
+      activeNanoBackend = "direct";
+      lastNanoReason = "";
+      return directRes.status;
+    }
+    bestReason = pickBetterNanoReason(bestReason, directRes.reason || (directRes.status === "no_api" ? "no_api" : "unavailable"));
+
+    const mainRes = await sendNanoMessage({ op: "probe" }, 3000);
+    if (!mainRes && /context invalidated/i.test(lastInjectError)) {
+      lastNanoReason = "context_invalidated";
+      return "unavailable";
+    }
+    if (mainRes && isNanoReadyStatus(mainRes.status)) {
+      activeNanoBackend = "main";
+      lastNanoReason = "";
+      return mainRes.status;
+    }
+    if (mainRes) {
+      bestReason = pickBetterNanoReason(bestReason, mainRes.reason || (mainRes.status === "no_api" ? "no_api" : "unavailable"));
+    }
+
+    try {
+      const swRes = await window.WPhotoDomCaption.sendToBackground({ type: "BATCH_NANO_SW_PROBE" });
+      if (/context invalidated/i.test(String(swRes?.error || ""))) {
+        lastNanoReason = "context_invalidated";
+        return "unavailable";
+      }
+      if (swRes && isNanoReadyStatus(swRes.status)) {
+        activeNanoBackend = "sw";
+        lastNanoReason = "";
+        return swRes.status;
+      }
+      if (swRes) {
+        bestReason = pickBetterNanoReason(bestReason, swRes.reason || (swRes.status === "no_api" ? "no_api" : "unavailable"));
+      }
+    } catch (e) {
+      if (/context invalidated/i.test(String(e?.message || e))) {
+        lastNanoReason = "context_invalidated";
+        return "unavailable";
+      }
+    }
+
+    lastNanoReason = bestReason || "unavailable";
+    return "unavailable";
   }
 
   async function downloadNanoModel(onProgress) {
+    if (activeNanoBackend === "direct") {
+      const lm = getDirectLM();
+      if (!lm) {
+        lastNanoReason = "no_api";
+        return "unavailable";
+      }
+      try {
+        const session = await lm.create({
+          ...(directNanoOpts || NANO_OPT_CANDIDATES[1]),
+          monitor(m) {
+            m.addEventListener("downloadprogress", (ev) => {
+              if (typeof ev.loaded === "number") onProgress?.(Math.round(ev.loaded * 100));
+            });
+          }
+        });
+        try { session?.destroy?.(); } catch (e) {}
+        lastNanoReason = "";
+        return "available";
+      } catch (e) {
+        lastNanoReason = "download_failed";
+        return "unavailable";
+      }
+    }
+    if (activeNanoBackend === "sw") {
+      const res = await window.WPhotoDomCaption.sendToBackground({ type: "BATCH_NANO_SW_DOWNLOAD" });
+      if (res?.status === "available") {
+        lastNanoReason = "";
+        return "available";
+      }
+      lastNanoReason = res?.reason || "download_failed";
+      return "unavailable";
+    }
     const res = await sendNanoMessage({ op: "download" }, 300000, onProgress);
-    return res?.status === "available" ? "available" : "unavailable";
+    if (res?.status === "available") {
+      lastNanoReason = "";
+      return "available";
+    }
+    lastNanoReason = res?.reason || "download_failed";
+    return "unavailable";
+  }
+
+  async function generateWithDirectNano(imgSrc, rulesText, instrText) {
+    const lm = getDirectLM();
+    if (!lm) return { error: "no_api" };
+    const bmp = await loadDirectImageBitmap(imgSrc);
+    if (!bmp) return { error: "image_unavailable" };
+    let session = null;
+    let timeoutId = null;
+    try {
+      session = await lm.create(directNanoOpts || NANO_OPT_CANDIDATES[1]);
+      const promptText = `${rulesText ?? ""} ${instrText}`.trim();
+      const text = await Promise.race([
+        session.prompt([
+          {
+            role: "user",
+            content: [
+              { type: "image", value: bmp },
+              { type: "text", value: promptText }
+            ]
+          }
+        ]),
+        new Promise((_, rej) => {
+          timeoutId = setTimeout(() => rej(new Error("generate_timeout")), GENERATE_TIMEOUT_MS);
+        })
+      ]);
+      return { text };
+    } catch (e) {
+      return { error: "generate_failed: " + String(e?.message ?? e) };
+    } finally {
+      clearTimeout(timeoutId);
+      try { session?.destroy?.(); } catch (e) {}
+      try { bmp?.close?.(); } catch (e) {}
+    }
   }
 
   function parseCurrentPhotoId() {
@@ -1028,10 +1237,25 @@
         } else {
           const avail = await probeNanoAvailability();
           if (avail === "available" && photoImg) {
-            const nanoRes = await sendNanoMessage(
-              { op: "generate", imgSrc: photoImg, rules: rulesText, instruction: instrText },
-              GENERATE_TIMEOUT_MS + 15000
-            );
+            let nanoRes = null;
+            if (activeNanoBackend === "direct") {
+              nanoRes = await generateWithDirectNano(photoImg, rulesText, instrText);
+            } else if (activeNanoBackend === "sw") {
+              const imgBase64 = await resizePhotoToBase64(photoImg, null);
+              const swGen = await window.WPhotoDomCaption.sendToBackground({
+                type: "BATCH_NANO_SW_GENERATE",
+                imgSrc: photoImg,
+                imgBase64,
+                rules: rulesText,
+                instruction: instrText
+              });
+              nanoRes = swGen?.ok ? { text: swGen.text } : { error: swGen?.error || "sw_generate_failed" };
+            } else {
+              nanoRes = await sendNanoMessage(
+                { op: "generate", imgSrc: photoImg, rules: rulesText, instruction: instrText },
+                GENERATE_TIMEOUT_MS + 15000
+              );
+            }
             if (isBatchAbortedNow()) return finish(false, "batch_aborted", "cancelled by user");
             if (nanoRes && !nanoRes.error && typeof nanoRes.text === "string") {
               const cleaned = cleanGeneratedCaption(nanoRes.text);
@@ -1324,6 +1548,7 @@
     testGeminiApiKey,
     probeNanoAvailability,
     downloadNanoModel,
+    getLastNanoReason: () => lastNanoReason,
     runAiDescription,
     findStackThumbs,
     clearAiDescLog,

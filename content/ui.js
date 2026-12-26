@@ -19,9 +19,12 @@
     overwrite: "no",
     verbose: false,
     apiKey: "",
+    apiKeyDraft: "",
     showApiKeyPlain: false,
     apiKeyStatusKey: "",
+    apiKeyErrorDetail: "",
     nanoStatus: "idle",
+    nanoReason: "",
     nanoProgressPct: 0,
     enumeratingAlbum: false,
     activeBatch: null
@@ -36,10 +39,17 @@
       modelLabel: "Model",
       modelCloud: "Cloud",
       modelLocal: "Local",
+      localChecking: "Checking local AI model...",
       localReady: "Local Gemini Nano model is ready.",
       localDownloadNeeded: "Local Gemini Nano model requires a one-time download. ",
       downloadModelBtn: "Download model",
       localDownloading: (pct) => `Downloading local model (${pct}%)...`,
+      localContextInvalidated:
+        "Extension was reloaded. Refresh Google Photos to check the local AI model.",
+      localNeedsMultimodalFlag:
+        "Gemini Nano text is available, but image input is disabled. Enable chrome://flags/#prompt-api-for-gemini-nano-multimodal-input and restart Chrome.",
+      localNeedsFlag:
+        "Chrome built-in AI (LanguageModel) is not enabled in this browser. Use Chrome 138+, enable chrome://flags/#prompt-api-for-gemini-nano-multimodal-input, and restart Chrome.",
       localUnavailable:
         "Local AI model unavailable on this device; descriptions will use photo metadata (people, place, year).",
       cloudNeedsKey: "Cloud model requires a Google AI Studio API key. ",
@@ -65,7 +75,9 @@
       clearBtn: "Clear",
       keySaved: "Key saved",
       keyCleared: "Key cleared",
-      keySaveFailed: "Failed to save key",
+      keySaveFailed: (err) => "Failed to save key" + (err ? ": " + err : ""),
+      keySaveContextInvalidated:
+        "Extension was reloaded. Refresh Google Photos and try saving again.",
       keyTesting: "Testing key...",
       keyValid: "Key is valid",
       keyInvalid: (err) => "Key invalid" + (err ? ": " + err : ""),
@@ -89,10 +101,17 @@
       modelLabel: "Modèle",
       modelCloud: "Cloud",
       modelLocal: "Local",
+      localChecking: "Vérification du modèle IA local...",
       localReady: "Le modèle local Gemini Nano est prêt.",
       localDownloadNeeded: "Le modèle local Gemini Nano nécessite un téléchargement unique. ",
       downloadModelBtn: "Télécharger le modèle",
       localDownloading: (pct) => `Téléchargement du modèle local (${pct}%)...`,
+      localContextInvalidated:
+        "L'extension a été rechargée. Actualisez Google Photos pour vérifier le modèle local.",
+      localNeedsMultimodalFlag:
+        "Gemini Nano texte est disponible, mais l'entrée image est désactivée. Activez chrome://flags/#prompt-api-for-gemini-nano-multimodal-input et redémarrez Chrome.",
+      localNeedsFlag:
+        "L'IA intégrée de Chrome (LanguageModel) n'est pas activée. Utilisez Chrome 138+, activez chrome://flags/#prompt-api-for-gemini-nano-multimodal-input et redémarrez Chrome.",
       localUnavailable:
         "Modèle IA local indisponible sur cet appareil ; les descriptions utiliseront les métadonnées (personnes, lieu, année).",
       cloudNeedsKey: "Le modèle Cloud nécessite une clé API Google AI Studio. ",
@@ -118,7 +137,9 @@
       clearBtn: "Effacer",
       keySaved: "Clé enregistrée",
       keyCleared: "Clé effacée",
-      keySaveFailed: "Échec de l'enregistrement",
+      keySaveFailed: (err) => "Échec de l'enregistrement" + (err ? " : " + err : ""),
+      keySaveContextInvalidated:
+        "L'extension a été rechargée. Actualisez Google Photos et réessayez.",
       keyTesting: "Vérification...",
       keyValid: "Clé valide",
       keyInvalid: (err) => "Clé invalide" + (err ? " : " + err : ""),
@@ -143,10 +164,17 @@
       modelLabel: "Modelo",
       modelCloud: "Nube",
       modelLocal: "Local",
+      localChecking: "Comprobando modelo IA local...",
       localReady: "El modelo local Gemini Nano está listo.",
       localDownloadNeeded: "El modelo local Gemini Nano requiere una descarga única. ",
       downloadModelBtn: "Descargar modelo",
       localDownloading: (pct) => `Descargando modelo local (${pct}%)...`,
+      localContextInvalidated:
+        "La extensión se recargó. Actualiza Google Photos para comprobar el modelo local.",
+      localNeedsMultimodalFlag:
+        "Gemini Nano de texto está disponible, pero la entrada de imagen está desactivada. Activa chrome://flags/#prompt-api-for-gemini-nano-multimodal-input y reinicia Chrome.",
+      localNeedsFlag:
+        "La IA integrada de Chrome (LanguageModel) no está activada. Usa Chrome 138+, activa chrome://flags/#prompt-api-for-gemini-nano-multimodal-input y reinicia Chrome.",
       localUnavailable:
         "Modelo IA local no disponible en este dispositivo; las descripciones usarán los metadatos (personas, lugar, año).",
       cloudNeedsKey: "El modelo en la nube requiere una clave API de Google AI Studio. ",
@@ -172,7 +200,9 @@
       clearBtn: "Borrar",
       keySaved: "Clave guardada",
       keyCleared: "Clave borrada",
-      keySaveFailed: "Error al guardar la clave",
+      keySaveFailed: (err) => "Error al guardar la clave" + (err ? ": " + err : ""),
+      keySaveContextInvalidated:
+        "La extensión se recargó. Actualiza Google Photos e inténtalo de nuevo.",
       keyTesting: "Probando...",
       keyValid: "Clave válida",
       keyInvalid: (err) => "Clave inválida" + (err ? ": " + err : ""),
@@ -218,6 +248,7 @@
         if (p.overwrite === "yes" || p.overwrite === "no") state.overwrite = p.overwrite;
       }
       state.apiKey = typeof data?.geminiApiKey === "string" ? data.geminiApiKey.trim() : "";
+      state.apiKeyDraft = state.apiKey;
       if (typeof data?.aiDescriptionVerbose === "boolean") state.verbose = data.aiDescriptionVerbose;
       if (data?.activeBatch) {
         const b = data.activeBatch;
@@ -242,29 +273,100 @@
     } catch (e) {}
   }
 
+  function isContextInvalidatedError(err) {
+    const msg = String(err?.message || err || "");
+    if (/context invalidated/i.test(msg)) return true;
+    return typeof chrome !== "undefined" && chrome.runtime && "id" in chrome.runtime && !chrome.runtime.id;
+  }
+
+  function storageLocalOp(method, arg) {
+    return new Promise((resolve, reject) => {
+      if (typeof chrome === "undefined" || (chrome.runtime && "id" in chrome.runtime && !chrome.runtime.id)) {
+        return reject(new Error("Extension context invalidated."));
+      }
+      const area = chrome.storage?.local;
+      if (!area || typeof area[method] !== "function") {
+        return reject(new Error("Storage API unavailable."));
+      }
+      let settled = false;
+      const done = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        if (ok) resolve(val);
+        else reject(val);
+      };
+      try {
+        const ret = area[method](arg, (res) => {
+          const le = chrome.runtime?.lastError;
+          if (le) done(false, new Error(le.message || String(le)));
+          else done(true, res);
+        });
+        if (ret && typeof ret.then === "function") {
+          ret.then(
+            (res) => {
+              const le = chrome.runtime?.lastError;
+              if (le) done(false, new Error(le.message || String(le)));
+              else done(true, res);
+            },
+            (err) => done(false, err)
+          );
+        } else if (area[method].length < 2) {
+          done(true, ret);
+        }
+      } catch (err) {
+        done(false, err);
+      }
+    });
+  }
+
   async function saveGeminiApiKey(rawKey) {
-    const cleaned = typeof rawKey === "string" ? rawKey.trim() : "";
+    const cleaned =
+      typeof rawKey === "string" ? rawKey.replace(/[\u200B-\u200D\uFEFF]/g, "").trim() : "";
+    let delayMs = 2500;
     try {
       if (cleaned) {
-        await chrome.storage.local.set({ geminiApiKey: cleaned });
+        try {
+          await storageLocalOp("set", { geminiApiKey: cleaned });
+        } catch (e) {
+          if (!isContextInvalidatedError(e) && /quota/i.test(String(e?.message || e))) {
+            await storageLocalOp("remove", "aiDescriptionVerboseLog").catch(() => {});
+            await storageLocalOp("set", { geminiApiKey: cleaned });
+          } else {
+            throw e;
+          }
+        }
         state.apiKey = cleaned;
+        state.apiKeyDraft = cleaned;
         state.apiKeyStatusKey = "keySaved";
+        state.apiKeyErrorDetail = "";
+        window.WPhotoAiEngine?.resetCloudModelCache?.();
       } else {
-        await chrome.storage.local.remove("geminiApiKey");
+        await storageLocalOp("remove", "geminiApiKey");
         state.apiKey = "";
+        state.apiKeyDraft = "";
         state.apiKeyStatusKey = "keyCleared";
+        state.apiKeyErrorDetail = "";
+        window.WPhotoAiEngine?.resetCloudModelCache?.();
       }
     } catch (e) {
-      state.apiKeyStatusKey = "keySaveFailed";
+      delayMs = 6000;
+      state.apiKeyDraft = cleaned || (typeof rawKey === "string" ? rawKey : "");
+      if (isContextInvalidatedError(e)) {
+        state.apiKeyStatusKey = "keySaveContextInvalidated";
+        state.apiKeyErrorDetail = "";
+      } else {
+        state.apiKeyStatusKey = "keySaveFailed";
+        state.apiKeyErrorDetail = String(e?.message || e || "");
+      }
     }
-    window.WPhotoAiEngine?.resetCloudModelCache?.();
     if (apiKeyStatusTimer) clearTimeout(apiKeyStatusTimer);
     renderMenu();
     apiKeyStatusTimer = setTimeout(() => {
       apiKeyStatusTimer = null;
       state.apiKeyStatusKey = "";
+      state.apiKeyErrorDetail = "";
       if (state.menuOpen) renderMenu();
-    }, 2500);
+    }, delayMs);
   }
 
   const clearGeminiApiKey = () => saveGeminiApiKey("");
@@ -278,21 +380,25 @@
 
   async function triggerLocalProbe() {
     if (state.model !== "local") return;
-    state.nanoStatus = "idle";
+    state.nanoStatus = "checking";
+    state.nanoReason = "";
     renderMenu();
     state.nanoStatus = await window.WPhotoAiEngine.probeNanoAvailability();
+    state.nanoReason = window.WPhotoAiEngine.getLastNanoReason?.() || "";
     if (state.menuOpen) renderMenu();
   }
 
   async function handleDownloadLocalModel() {
     if (state.nanoStatus === "downloading") return;
     state.nanoStatus = "downloading";
+    state.nanoReason = "";
     state.nanoProgressPct = 0;
     renderMenu();
     state.nanoStatus = await window.WPhotoAiEngine.downloadNanoModel((pct) => {
       state.nanoProgressPct = pct;
       if (state.menuOpen) renderMenu();
     });
+    state.nanoReason = window.WPhotoAiEngine.getLastNanoReason?.() || "";
     if (state.menuOpen) renderMenu();
   }
 
@@ -315,6 +421,7 @@
   async function handleStartBatch() {
     if (state.enumeratingAlbum) return;
     if (state.model === "cloud" && !state.apiKey) {
+      state.apiKeyDraft = state.apiKey;
       state.view = "apikey";
       renderMenu();
       return;
@@ -333,6 +440,10 @@
         const albumRes = await window.WPhotoSelection.enumerateCurrentAlbum();
         photoIds = albumRes.ids || [];
         skippedIds = albumRes.skippedIds || [];
+      } catch (e) {
+        state.enumeratingAlbum = false;
+        renderMenu();
+        throw e;
       } finally {
         state.enumeratingAlbum = false;
       }
@@ -408,6 +519,8 @@
   function closeMenu() {
     state.menuOpen = false;
     state.view = "main";
+    state.apiKeyDraft = state.apiKey;
+    state.apiKeyErrorDetail = "";
     if (typeof document === "undefined") return;
     document.getElementById(TRIGGER_BTN_ID)?.setAttribute("aria-expanded", "false");
     document.getElementById(MENU_CARD_ID)?.remove();
@@ -495,8 +608,11 @@
     const input = el("input", "wphoto-input");
     input.type = state.showApiKeyPlain ? "text" : "password";
     input.placeholder = "AIzaSy...";
-    input.value = state.apiKey;
+    input.value = state.apiKeyDraft;
     input.setAttribute("aria-label", t.apiKeyInputAria);
+    input.addEventListener("input", () => {
+      state.apiKeyDraft = input.value;
+    });
 
     const toggleBtn = createActionBtn(
       state.showApiKeyPlain ? t.hideBtn : t.showBtn,
@@ -511,10 +627,16 @@
     inputRow.appendChild(toggleBtn);
     card.appendChild(inputRow);
 
-    const msg = el("div", "wphoto-key-status", state.apiKeyStatusKey && t[state.apiKeyStatusKey] ? t[state.apiKeyStatusKey] : "");
+    const statusEntry = state.apiKeyStatusKey ? t[state.apiKeyStatusKey] : "";
+    const statusText =
+      typeof statusEntry === "function" ? statusEntry(state.apiKeyErrorDetail) : statusEntry || "";
+    const msg = el("div", "wphoto-key-status", statusText);
     msg.style.fontSize = "12px";
     msg.style.marginBottom = msg.textContent ? "8px" : "0";
-    msg.style.color = "var(--wphoto-primary)";
+    msg.style.color =
+      state.apiKeyStatusKey === "keySaveFailed" || state.apiKeyStatusKey === "keySaveContextInvalidated"
+        ? "#c5221f"
+        : "var(--wphoto-primary)";
     card.appendChild(msg);
 
     const actions = el("div", "wphoto-actions-row");
@@ -537,6 +659,7 @@
     actions.appendChild(testBtn);
     actions.appendChild(
       createActionBtn(t.clearBtn, "wphoto-text-btn", () => {
+        state.apiKeyDraft = "";
         input.value = "";
         clearGeminiApiKey();
       })
@@ -550,6 +673,7 @@
     header.appendChild(el("span", "wphoto-title", "AI Plus"));
     header.appendChild(
       createActionBtn(state.apiKey ? t.apiKeySetBtn : t.apiKeyBtn, "wphoto-text-btn", () => {
+        state.apiKeyDraft = state.apiKey;
         state.view = "apikey";
         renderMenu();
       })
@@ -588,12 +712,21 @@
 
     if (state.model === "local") {
       const localNote = el("div", "wphoto-note");
-      if (state.nanoStatus === "available") localNote.textContent = t.localReady;
-      else if (state.nanoStatus === "downloadable") {
+      if (state.nanoStatus === "checking" || state.nanoStatus === "idle") {
+        localNote.textContent = t.localChecking;
+      } else if (state.nanoStatus === "available") {
+        localNote.textContent = t.localReady;
+      } else if (state.nanoStatus === "downloadable") {
         localNote.textContent = t.localDownloadNeeded;
         localNote.appendChild(createActionBtn(t.downloadModelBtn, "wphoto-link-btn", handleDownloadLocalModel));
       } else if (state.nanoStatus === "downloading") {
         localNote.textContent = t.localDownloading(state.nanoProgressPct);
+      } else if (state.nanoReason === "context_invalidated") {
+        localNote.textContent = t.localContextInvalidated;
+      } else if (state.nanoReason === "no_multimodal") {
+        localNote.textContent = t.localNeedsMultimodalFlag;
+      } else if (state.nanoReason === "no_api") {
+        localNote.textContent = t.localNeedsFlag;
       } else {
         localNote.textContent = t.localUnavailable;
       }
@@ -602,6 +735,7 @@
       const keyWarning = el("div", "wphoto-note", t.cloudNeedsKey);
       keyWarning.appendChild(
         createActionBtn(t.setApiKeyBtn, "wphoto-link-btn", () => {
+          state.apiKeyDraft = state.apiKey;
           state.view = "apikey";
           renderMenu();
         })
@@ -888,10 +1022,14 @@
     if (!btn) {
       btn = createActionBtn("AI Plus", "", (e) => {
         e.stopPropagation();
-        state.menuOpen = !state.menuOpen;
-        btn.setAttribute("aria-expanded", String(state.menuOpen));
-        if (state.menuOpen && state.model === "local") triggerLocalProbe();
-        renderMenu();
+        if (state.menuOpen) {
+          closeMenu();
+          return;
+        }
+        state.menuOpen = true;
+        btn.setAttribute("aria-expanded", "true");
+        if (state.model === "local") triggerLocalProbe();
+        else renderMenu();
       });
       btn.id = TRIGGER_BTN_ID;
       btn.dir = "ltr";
@@ -992,7 +1130,7 @@
 
     const syncUi = () => {
       ensureTriggerButtonMounted();
-      if (state.menuOpen) renderMenu();
+      if (state.menuOpen && state.view !== "apikey") renderMenu();
     };
     window.WPhotoSelection.onChange(syncUi);
     window.WPhotoBatchRunner.onStateChange((batch) => {
