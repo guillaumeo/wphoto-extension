@@ -264,6 +264,10 @@
     const isSkipped = !result.success && Boolean(result.error && SKIP_ERROR_CODES.has(result.error));
     const failureReasons = { ...(latestBatch.failureReasons || {}) };
     if (!result.success && !isSkipped) failureReasons[photoId] = result.error || "unexpected";
+    const lastError =
+      !result.success && (result.error === "skipped_cloud_error" || !isSkipped)
+        ? String(result.errorDetail || result.error || "unexpected").slice(0, 90)
+        : latestBatch.lastError || null;
 
     let extraCompleted = [];
     let pendingStackIds = [];
@@ -345,7 +349,8 @@
         result.success || isSkipped
           ? latestBatch.failedIds
           : Array.from(new Set([...latestBatch.failedIds, photoId])),
-      failureReasons
+      failureReasons,
+      lastError
     };
 
     const nextPhotoId = getNextPhotoId(nextBatch);
@@ -387,11 +392,17 @@
       startedAt: Date.now(),
       completedAt: null,
       lastReason: null,
+      lastError: null,
       originUrl: originUrl || location.href
     };
 
     if (!attachRes.ok) {
-      await saveActiveBatch({ ...batch, completedAt: Date.now(), lastReason: "dom_abort" });
+      await saveActiveBatch({
+        ...batch,
+        completedAt: Date.now(),
+        lastReason: "dom_abort",
+        lastError: attachRes.error || "attach_failed"
+      });
       return { started: false, error: attachRes.error || "attach_failed" };
     }
 

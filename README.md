@@ -36,7 +36,7 @@ git clone https://github.com/guillaumeo/wphoto-extension.git
 
 1. Open or refresh `https://photos.google.com`.
 2. Navigate to an album or select photos in the grid to display the **AI Plus** button in the top bar (it stays hidden on the home grid with no selection and in single-photo view).
-3. *(Cloud mode)* Click **AI Plus → API Key**, enter a Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey), and click **Save Key**. Your key is stored locally in `chrome.storage.local` and never sent anywhere other than the Gemini API.
+3. *(Cloud mode)* Click **AI Plus → API Key**, enter a Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey), optionally click **Test** to verify it, and click **Save Key**. Your key is stored locally in `chrome.storage.local` and sent only via the `x-goog-api-key` header to the Gemini API.
 4. Choose your **Language** (`English`, `Français`, `Español`), **Model** (`Cloud` or `Local`), **Overwrite existing descriptions** (`No` or `Yes`), and optionally enable **Verbose log**.
 5. Click **Describe ...** to start the batch.
 6. Monitor progress or **Pause** / **Resume** / **Cancel** from the bottom-right status bar.
@@ -54,12 +54,18 @@ git clone https://github.com/guillaumeo/wphoto-extension.git
 
 Prompt templates and UI strings are driven declaratively by `prompts.js`. Add a new language key (matching the keys in `en`, `fr`, `es`, plus optional `ui` overrides) to `window.WPHOTO_PROMPTS` in `prompts.js` and reload the extension.
 
-## Testing
+## Testing & Packaging
 
-Requires macOS JavaScriptCore (`jsc`):
+Runs with macOS JavaScriptCore (`jsc`) or Node.js (`node` fallback):
 
 ```bash
 python3 tests/run_tests.py .
+```
+
+Build a clean release archive from `manifest.json` (and remove older zips in `dist/`):
+
+```bash
+python3 scripts/package.py
 ```
 
 ## License

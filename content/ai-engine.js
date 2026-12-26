@@ -363,14 +363,16 @@
       const buildUrl = (m) =>
         "https://generativelanguage.googleapis.com/v1beta/models/" +
         encodeURIComponent(m) +
-        ":generateContent?key=" +
-        encodeURIComponent(apiKey.trim());
+        ":generateContent";
 
       const tpl = getPromptConfig(lang);
       const sysInst = tpl.system ? { parts: [{ text: tpl.system }] } : undefined;
       const buildReqInit = (mode) => ({
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey.trim()
+        },
         ...(abortController ? { signal: abortController.signal } : {}),
         body: JSON.stringify({
           contents: [{ parts }],
@@ -1281,6 +1283,34 @@
     }
   }
 
+  function resetCloudModelCache() {
+    cachedWorkingCloudModel = null;
+    thinkingMode = "budget0";
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.removeItem("__wphotoCloudModel");
+        sessionStorage.removeItem("__wphotoThinkingMode");
+      }
+    } catch (e) {}
+  }
+
+  async function testGeminiApiKey(apiKey) {
+    const cleaned = typeof apiKey === "string" ? apiKey.trim() : "";
+    if (!cleaned) return { ok: false, error: "missing_gemini_api_key" };
+    try {
+      const resp = await fetchWithTimeout(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+        { method: "GET", headers: { "x-goog-api-key": cleaned } },
+        8000
+      );
+      if (resp.ok) return { ok: true };
+      const txt = await resp.text().catch(() => "");
+      return { ok: false, status: resp.status, error: txt.slice(0, 120) || `http_${resp.status}` };
+    } catch (e) {
+      return { ok: false, error: e?.name === "AbortError" ? "timeout" : String(e?.message || e) };
+    }
+  }
+
   window.WPhotoAiEngine = {
     getPromptConfig,
     extractFirstNames,
@@ -1290,6 +1320,8 @@
     composeMetadataCaption,
     cleanGeneratedCaption,
     callGeminiCloud,
+    resetCloudModelCache,
+    testGeminiApiKey,
     probeNanoAvailability,
     downloadNanoModel,
     runAiDescription,

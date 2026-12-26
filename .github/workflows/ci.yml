@@ -1,0 +1,16 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run test suite
+        run: python3 tests/run_tests.py .
+      - name: Verify packaging script
+        run: python3 scripts/package.py --no-clean --out /tmp/wphoto-extension-check.zip

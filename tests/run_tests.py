@@ -7,28 +7,58 @@ Usage: python3 run_tests.py /path/to/wphoto-extension
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
-JSC_BIN = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+MACOS_JSC_BIN = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+NODE_SHIM = (
+    "const fs = require('fs');\n"
+    "const vm = require('vm');\n"
+    "globalThis.print = (...args) => console.log(...args);\n"
+    "globalThis.load = (p) => vm.runInThisContext(fs.readFileSync(p, 'utf8'), { filename: p });\n"
+    "globalThis.checkSyntax = (p) => new vm.Script(fs.readFileSync(p, 'utf8'), { filename: p });\n"
+)
+
+
+def _detect_js_runtime():
+    forced = os.environ.get("WPHOTO_JS_RUNTIME", "").strip().lower()
+    if forced == "jsc":
+        return ("jsc", MACOS_JSC_BIN if os.path.isfile(MACOS_JSC_BIN) else shutil.which("jsc"))
+    if forced == "node":
+        return ("node", shutil.which("node"))
+    if os.path.isfile(MACOS_JSC_BIN):
+        return ("jsc", MACOS_JSC_BIN)
+    jsc_bin = shutil.which("jsc")
+    if jsc_bin:
+        return ("jsc", jsc_bin)
+    node_bin = shutil.which("node")
+    if node_bin:
+        return ("node", node_bin)
+    raise RuntimeError("No JS runtime found (install JavaScriptCore jsc or Node.js)")
 
 
 def run_jsc(script_code):
+    kind, binary = _detect_js_runtime()
+    if not binary:
+        raise RuntimeError(f"Requested JS runtime '{kind}' not found")
+    payload = (NODE_SHIM + script_code) if kind == "node" else script_code
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
-        tf.write(script_code)
+        tf.write(payload)
         tmp_path = tf.name
     try:
         res = subprocess.run(
-            [JSC_BIN, tmp_path],
+            [binary, tmp_path],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             timeout=15,
         )
         if res.returncode != 0:
-            raise AssertionError(f"JSC execution failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}")
+            raise AssertionError(f"{kind.upper()} execution failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}")
         return res.stdout.strip()
     finally:
         if os.path.exists(tmp_path):
@@ -104,7 +134,7 @@ def main():
 
         total_bytes = 0
         for root, dirs, files in os.walk(ext_dir):
-            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", ".git", "dist")]
+            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", ".git", "dist", ".github", "scripts")]
             for fn in files:
                 assert not fn.endswith((".png", ".svg", ".ico", ".onnx", ".wasm")), (
                     f"Unexpected binary/icon asset found: {fn}"
@@ -114,7 +144,7 @@ def main():
 
     def pkg_03():
         for root, dirs, files in os.walk(ext_dir):
-            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", ".git", "dist")]
+            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", ".git", "dist", ".github", "scripts")]
             for fn in files:
                 assert not fn.endswith(".pem"), f"Private key file found: {fn}"
                 if fn.endswith((".js", ".json", ".css")):
@@ -144,7 +174,33 @@ def main():
     runner.run_test("PKG-02", "All declared files exist, zero icon/WASM bloat, lightweight payload", pkg_02)
     runner.run_test("PKG-03", "Zero hardcoded API keys or .pem files in package", pkg_03)
     runner.run_test("PKG-04", "All JavaScript files pass JSC checkSyntax verification", pkg_04)
+    def pkg_06():
+        pkg_script = os.path.join(ext_dir, "scripts", "package.py")
+        assert os.path.isfile(pkg_script), "Missing scripts/package.py"
+        with open(os.path.join(ext_dir, "manifest.json"), "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        expected = {"manifest.json", manifest["background"]["service_worker"]}
+        for cs in manifest["content_scripts"]:
+            expected.update(cs.get("js", []))
+            expected.update(cs.get("css", []))
+        if os.path.isfile(os.path.join(ext_dir, "LICENSE")):
+            expected.add("LICENSE")
+        with tempfile.TemporaryDirectory() as td:
+            out_zip = os.path.join(td, "test-pkg.zip")
+            res = subprocess.run(
+                [sys.executable, pkg_script, ext_dir, "--no-clean", "--out", out_zip],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15,
+            )
+            assert res.returncode == 0, f"package.py failed: {res.stderr}"
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                names = set(zf.namelist())
+            assert names == expected, f"Zip contents mismatch: {names ^ expected}"
+
     runner.run_test("PKG-05", "prompts.js contains ONLY declarative prompt templates per language", pkg_05)
+    runner.run_test("PKG-06", "scripts/package.py builds clean manifest-driven zip archive", pkg_06)
 
     # -------------------------------------------------------------------------
     # Suite 2: Multi-Language Prompt Templates & Single-File Extensibility
@@ -2025,16 +2081,19 @@ def main():
         }};
 
         let sentUrls = [];
+        let sentHeaders = [];
         let sentBodies = [];
         let fetchMode = "all_400";
         const sessionMap = new Map();
         globalThis.sessionStorage = {{
           getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
-          setItem: (k, v) => {{ sessionMap.set(k, String(v)); }}
+          setItem: (k, v) => {{ sessionMap.set(k, String(v)); }},
+          removeItem: (k) => {{ sessionMap.delete(k); }}
         }};
         globalThis.fetch = async (url, init) => {{
           sentUrls.push(url);
-          sentBodies.push(JSON.parse(init.body));
+          sentHeaders.push(init?.headers || {{}});
+          sentBodies.push(init?.body ? JSON.parse(init.body) : null);
           if (fetchMode === "all_400") return {{ ok: false, status: 400, text: async () => "Bad API key" }};
           if (fetchMode === "400_budget_then_low_200" && sentBodies.length === 1) {{
             return {{ ok: false, status: 400, text: async () => "thinkingBudget not supported" }};
@@ -2117,16 +2176,40 @@ def main():
           sessionMap.set("__wphotoThinkingMode", "low");
           load({ai_file});
           sentUrls = [];
+          sentHeaders = [];
           sentBodies = [];
           fetchMode = "ok";
           await window.WPhotoAiEngine.callGeminiCloud({{ apiKey: "GOOD", instruction: "Describe." }});
           if (
             sentUrls.length !== 1 ||
             !sentUrls[0].includes("gemini-2.5-flash") ||
+            sentUrls[0].includes("key=") ||
+            sentUrls[0].includes("GOOD") ||
+            sentHeaders[0]["x-goog-api-key"] !== "GOOD" ||
             sentBodies[0].generationConfig.thinkingConfig?.thinkingLevel !== "low" ||
             sentBodies[0].generationConfig.maxOutputTokens !== 1024
           ) {{
-            throw new Error("Expected reloaded ai-engine to reuse sessionStorage caches: " + JSON.stringify({{ sentUrls, sentBodies }}));
+            throw new Error("Expected header auth + reloaded sessionStorage caches: " + JSON.stringify({{ sentUrls, sentHeaders, sentBodies }}));
+          }}
+
+          // 5. resetCloudModelCache clears sessionStorage and in-memory state
+          window.WPhotoAiEngine.resetCloudModelCache();
+          if (sessionMap.has("__wphotoCloudModel") || sessionMap.has("__wphotoThinkingMode")) {{
+            throw new Error("resetCloudModelCache did not clear sessionStorage keys");
+          }}
+
+          // 6. testGeminiApiKey uses x-goog-api-key header and reports ok / HTTP 400
+          sentUrls = [];
+          sentHeaders = [];
+          fetchMode = "ok";
+          const tkOk = await window.WPhotoAiEngine.testGeminiApiKey("KEY_CHECK");
+          if (!tkOk.ok || sentUrls[0].includes("key=") || sentHeaders[0]["x-goog-api-key"] !== "KEY_CHECK") {{
+            throw new Error("testGeminiApiKey ok case failed: " + JSON.stringify({{ tkOk, sentUrls, sentHeaders }}));
+          }}
+          fetchMode = "all_400";
+          const tkBad = await window.WPhotoAiEngine.testGeminiApiKey("BAD_CHECK");
+          if (tkBad.ok || tkBad.status !== 400) {{
+            throw new Error("testGeminiApiKey 400 case failed: " + JSON.stringify(tkBad));
           }}
 
           // 2. Pre-aborted batch skips fetch
@@ -2752,8 +2835,26 @@ def main():
             throw new Error("Expected CTA with missing cloud key to switch to apikey view");
           }}
 
-          // 4. enumerateCurrentAlbum rejection resets enumeratingAlbum=false and re-enables CTA
+          // 4. saveGeminiApiKey resets cloud model cache, Test button checks unsaved draft in place, and RPC rejection resets CTA
+          let cacheResetCalls = 0;
+          window.WPhotoAiEngine.resetCloudModelCache = () => {{ cacheResetCalls++; }};
+          window.WPhotoAiEngine.testGeminiApiKey = async (k) => (k === "DRAFT_OK" ? {{ ok: true }} : {{ ok: false, status: 400 }});
+          const keyInput = card.children.flatMap((c) => c.children || []).find((n) => n.tagName === "INPUT");
+          const testBtn = card.querySelectorAll("button").find((b) => b.textContent === "Test");
+          const keyStatus = card.children.find((c) => c.className === "wphoto-key-status");
+          keyInput.value = "DRAFT_OK";
+          await testBtn.listeners.click({{ stopPropagation: () => {{}} }});
+          if (keyStatus.textContent !== "Key is valid" || keyInput.value !== "DRAFT_OK") {{
+            throw new Error("Test button valid case failed: " + JSON.stringify({{ msg: keyStatus.textContent, val: keyInput.value }}));
+          }}
+          keyInput.value = "DRAFT_BAD";
+          await testBtn.listeners.click({{ stopPropagation: () => {{}} }});
+          if (keyStatus.textContent !== "Key invalid: HTTP 400") {{
+            throw new Error("Test button invalid case failed: " + keyStatus.textContent);
+          }}
+
           await window.WPhotoUi.saveGeminiApiKey("AIzaSyValidKey");
+          if (cacheResetCalls !== 1) throw new Error("Expected saveGeminiApiKey to call resetCloudModelCache()");
           card.querySelectorAll("button").find((b) => b.textContent === "Back").click();
           window.WPhotoSelection.enumerateCurrentAlbum = async () => {{ throw new Error("rpc_down"); }};
           const cta2 = card.querySelectorAll("button").find((b) => b.getAttribute("data-wphoto-primary-cta") === "true");
@@ -2791,6 +2892,14 @@ def main():
           window.WPhotoUi.renderStatusBar();
           for (const [id, fn] of [...timers]) {{ timers.delete(id); fn(); }}
           if (elementsById["wphoto-status-bar"]) throw new Error("Expected cancelled status bar to auto-dismiss");
+
+          // Finished batch with done=0 and lastError surfaces inline reason
+          window.WPhotoUi.state.activeBatch = {{ photoIds: ["P1"], completedIds: [], skippedIds: ["P1"], failedIds: [], completedAt: Date.now(), lastReason: null, lastError: "gemini_api_error_403", options: {{ lang: "en" }} }};
+          window.WPhotoUi.renderStatusBar();
+          const errText = elementsById["wphoto-status-bar"].children[0].textContent;
+          if (!errText.includes("gemini_api_error_403")) {{
+            throw new Error("Expected finished status bar to display lastError, got: " + errText);
+          }}
 
           print("UI_02_OK");
         }})();
@@ -2948,6 +3057,20 @@ def main():
           await window.WPhotoBatchRunner.kickOffBatch({{ photoIds: ["P1", "P2"], originUrl: "https://photos.google.com/album/A1" }});
           if (currentPath !== "/photo/P1" || storageData.activeBatch.prefilledCaptions["P1"] !== "Stack shared." || !storageData.activeBatch.completedIds.includes("T1")) {{
             throw new Error("Expected photoIdStillPending fallback to schedule P1 with prefilledCaption: " + JSON.stringify({{ currentPath, batch: storageData.activeBatch }}));
+          }}
+
+          // 7. skipped_cloud_error records lastError on activeBatch
+          delete storageData.activeBatch;
+          currentPath = "/photo/E1";
+          window.WPhotoAiEngine.runAiDescription = async () => ({{
+            success: false,
+            error: "skipped_cloud_error",
+            errorDetail: "gemini_api_error_403: API key invalid",
+            timing: {{}}
+          }});
+          await window.WPhotoBatchRunner.kickOffBatch({{ photoIds: ["E1"], originUrl: "https://photos.google.com/album/A1" }});
+          if (!String(storageData.activeBatch.lastError || "").includes("gemini_api_error_403")) {{
+            throw new Error("Expected skipped_cloud_error to record lastError: " + JSON.stringify(storageData.activeBatch));
           }}
 
           print("RUN_02_OK");

@@ -61,10 +61,14 @@
       showBtn: "Show",
       hideBtn: "Hide",
       saveKeyBtn: "Save Key",
+      testKeyBtn: "Test",
       clearBtn: "Clear",
       keySaved: "Key saved",
       keyCleared: "Key cleared",
       keySaveFailed: "Failed to save key",
+      keyTesting: "Testing key...",
+      keyValid: "Key is valid",
+      keyInvalid: (err) => "Key invalid" + (err ? ": " + err : ""),
       statusRunning: (cur, total, done, skipped) =>
         `AI Plus: ${cur} / ${total} (${done} done, ${skipped} skipped)`,
       statusPaused: (processed, total, done, skipped) =>
@@ -110,10 +114,14 @@
       showBtn: "Afficher",
       hideBtn: "Masquer",
       saveKeyBtn: "Enregistrer",
+      testKeyBtn: "Tester",
       clearBtn: "Effacer",
       keySaved: "Clé enregistrée",
       keyCleared: "Clé effacée",
       keySaveFailed: "Échec de l'enregistrement",
+      keyTesting: "Vérification...",
+      keyValid: "Clé valide",
+      keyInvalid: (err) => "Clé invalide" + (err ? " : " + err : ""),
       statusRunning: (cur, total, done, skipped) =>
         `AI Plus : ${cur} / ${total} (${done} terminé${done > 1 ? "s" : ""}, ${skipped} ignoré${skipped > 1 ? "s" : ""})`,
       statusPaused: (processed, total, done, skipped) =>
@@ -160,10 +168,14 @@
       showBtn: "Mostrar",
       hideBtn: "Ocultar",
       saveKeyBtn: "Guardar clave",
+      testKeyBtn: "Probar",
       clearBtn: "Borrar",
       keySaved: "Clave guardada",
       keyCleared: "Clave borrada",
       keySaveFailed: "Error al guardar la clave",
+      keyTesting: "Probando...",
+      keyValid: "Clave válida",
+      keyInvalid: (err) => "Clave inválida" + (err ? ": " + err : ""),
       statusRunning: (cur, total, done, skipped) =>
         `AI Plus: ${cur} / ${total} (${done} completada${done === 1 ? "" : "s"}, ${skipped} omitida${skipped === 1 ? "" : "s"})`,
       statusPaused: (processed, total, done, skipped) =>
@@ -245,6 +257,7 @@
     } catch (e) {
       state.apiKeyStatusKey = "keySaveFailed";
     }
+    window.WPhotoAiEngine?.resetCloudModelCache?.();
     if (apiKeyStatusTimer) clearTimeout(apiKeyStatusTimer);
     renderMenu();
     apiKeyStatusTimer = setTimeout(() => {
@@ -498,18 +511,30 @@
     inputRow.appendChild(toggleBtn);
     card.appendChild(inputRow);
 
-    if (state.apiKeyStatusKey && t[state.apiKeyStatusKey]) {
-      const msg = el("div", "", t[state.apiKeyStatusKey]);
-      msg.style.fontSize = "12px";
-      msg.style.marginBottom = "8px";
-      msg.style.color = "var(--wphoto-primary)";
-      card.appendChild(msg);
-    }
+    const msg = el("div", "wphoto-key-status", state.apiKeyStatusKey && t[state.apiKeyStatusKey] ? t[state.apiKeyStatusKey] : "");
+    msg.style.fontSize = "12px";
+    msg.style.marginBottom = msg.textContent ? "8px" : "0";
+    msg.style.color = "var(--wphoto-primary)";
+    card.appendChild(msg);
 
     const actions = el("div", "wphoto-actions-row");
     const saveBtn = createActionBtn(t.saveKeyBtn, "wphoto-primary-btn", () => saveGeminiApiKey(input.value));
     saveBtn.style.flex = "1";
+    const testBtn = createActionBtn(t.testKeyBtn, "wphoto-text-btn", async () => {
+      testBtn.disabled = true;
+      msg.textContent = t.keyTesting;
+      msg.style.marginBottom = "8px";
+      try {
+        const res = await window.WPhotoAiEngine.testGeminiApiKey(input.value);
+        msg.textContent = res?.ok ? t.keyValid : t.keyInvalid(res?.status ? `HTTP ${res.status}` : res?.error || "");
+      } catch (e) {
+        msg.textContent = t.keyInvalid(String(e?.message || e));
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
     actions.appendChild(saveBtn);
+    actions.appendChild(testBtn);
     actions.appendChild(
       createActionBtn(t.clearBtn, "wphoto-text-btn", () => {
         input.value = "";
@@ -663,13 +688,14 @@
     const isPaused = batch.lastReason === "paused";
     const isCancelled = batch.lastReason === "cancelled";
 
+    const hasFinishError = !isRunning && !isPaused && !isCancelled && (failed > 0 || done === 0) && Boolean(batch.lastError);
     const msg = isRunning
       ? t.statusRunning(Math.min(processed + 1, total), total, done, skipped)
       : isPaused
       ? t.statusPaused(processed, total, done, skipped)
       : isCancelled
       ? t.statusCancelled(done, skipped)
-      : t.statusFinished(done, skipped, failed);
+      : t.statusFinished(done, skipped, failed) + (hasFinishError ? ` — ${batch.lastError}` : "");
     bar.appendChild(el("span", "", msg));
 
     if (isRunning) {
@@ -682,6 +708,7 @@
       if (state.menuOpen) closeMenu();
       bar.appendChild(createActionBtn(t.dismissBtn, "wphoto-text-btn", () => window.WPhotoBatchRunner.clearActiveBatch()));
       const ageMs = typeof batch.completedAt === "number" ? Math.max(0, Date.now() - batch.completedAt) : 0;
+      const dismissMs = hasFinishError ? 8000 : STATUS_BAR_AUTO_DISMISS_MS;
       statusAutoDismissTimer = setTimeout(() => {
         statusAutoDismissTimer = null;
         if (state.activeBatch && state.activeBatch.completedAt !== null && state.activeBatch.lastReason !== "paused") {
@@ -689,7 +716,7 @@
           window.WPhotoBatchRunner.clearActiveBatch();
           renderStatusBar();
         }
-      }, Math.max(500, STATUS_BAR_AUTO_DISMISS_MS - ageMs));
+      }, Math.max(500, dismissMs - ageMs));
     }
   }
 
